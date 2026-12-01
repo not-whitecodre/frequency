@@ -145,7 +145,8 @@ export function sheet(label, build) {
     if (prevFocus?.isConnected) prevFocus.focus?.({ preventScroll: true });
   }
 
-  panel.append(h('div', { class: 'grab', 'aria-hidden': 'true' }), build(close));
+  panel.append(h('div', { class: 'grab-zone', 'aria-hidden': 'true' }, h('div', { class: 'grab' })), build(close));
+  enableSwipeDown(panel, wrap, close);
   document.body.append(wrap);
   document.addEventListener('keydown', onKey);
   closeCurrent = close;
@@ -155,6 +156,62 @@ export function sheet(label, build) {
     (first ?? panel).focus?.({ preventScroll: true });
   });
   return close;
+}
+
+// Drag the sheet down to dismiss it. Starts only from the grab area, or anywhere
+// when the sheet is scrolled to the top, so it never fights with scrolling or typing.
+function enableSwipeDown(panel, wrap, close) {
+  let startY = 0;
+  let startT = 0;
+  let dy = 0;
+  let dragging = false;
+  let pointer = null;
+
+  panel.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0 || e.target.closest('input, textarea, button, a, [role="switch"]')) return;
+    const fromGrab = e.target.closest('.grab-zone');
+    if (!fromGrab && panel.scrollTop > 0) return;
+    pointer = e.pointerId;
+    startY = e.clientY;
+    startT = performance.now();
+    dy = 0;
+    dragging = false;
+  });
+
+  panel.addEventListener('pointermove', (e) => {
+    if (e.pointerId !== pointer) return;
+    const d = e.clientY - startY;
+    if (!dragging) {
+      if (d < 8) {
+        if (d < -8) pointer = null; // an upward drag is a scroll, not a dismiss
+        return;
+      }
+      dragging = true;
+      panel.setPointerCapture?.(e.pointerId);
+      panel.classList.add('dragging');
+    }
+    dy = Math.max(0, d);
+    panel.style.transform = `translateY(${dy}px)`;
+    wrap.style.setProperty('--drag', String(Math.min(1, dy / 300)));
+  });
+
+  const end = (e) => {
+    if (e.pointerId !== pointer) return;
+    pointer = null;
+    if (!dragging) return;
+    dragging = false;
+    panel.classList.remove('dragging');
+    const speed = dy / Math.max(1, performance.now() - startT);
+    if (dy > 110 || (dy > 40 && speed > 0.6)) {
+      panel.style.transform = 'translateY(100%)';
+      close();
+    } else {
+      panel.style.transform = '';
+    }
+    wrap.style.removeProperty('--drag');
+  };
+  panel.addEventListener('pointerup', end);
+  panel.addEventListener('pointercancel', end);
 }
 
 export function closeSheet() {

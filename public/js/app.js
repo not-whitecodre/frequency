@@ -400,6 +400,10 @@ function schedule() {
   });
 }
 
+// How "deep" each screen is, so navigation can slide forward or back.
+const DEPTH = { welcome: 0, home: 1, help: 2, chat: 2, people: 3, rules: 4 };
+const reducedMotion = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
+
 function render() {
   renderConn();
   updateTitle();
@@ -407,12 +411,39 @@ function render() {
   const key = [r.view, r.code, r.state].filter(Boolean).join(':');
   current = r;
   if (!mounted || mounted.key !== key) {
+    const prev = mounted;
     const view = VIEWS[r.view](r);
-    mounted = { key, ...view };
-    app.replaceChildren(view.el);
-    window.scrollTo(0, 0);
+    mounted = { key, name: r.view, ...view };
+    const next = mounted;
+    const swap = () => {
+      app.replaceChildren(view.el);
+      window.scrollTo(0, 0);
+      next.update?.();
+      next.entered?.();
+    };
+
+    let dir = 'none';
+    if (prev) {
+      const a = DEPTH[prev.name];
+      const b = DEPTH[r.view];
+      dir = b > a ? 'forward' : b < a ? 'back' : 'fade';
+    }
+    if (dir === 'none' || reducedMotion()) {
+      swap();
+    } else if (document.startViewTransition) {
+      root.dataset.nav = dir;
+      const t = document.startViewTransition(swap);
+      t.finished.finally(() => {
+        if (root.dataset.nav === dir) delete root.dataset.nav;
+      });
+    } else {
+      swap();
+      view.el.classList.add(`enter-${dir}`);
+    }
+    return;
   }
-  mounted.update?.();
+  // Views build off-screen during a transition; only touch them once attached.
+  if (mounted.el.isConnected) mounted.update?.();
 }
 
 function renderConn() {
@@ -441,6 +472,58 @@ window.addEventListener('hashchange', () => {
 });
 document.addEventListener('visibilitychange', schedule);
 setInterval(() => mounted?.tick?.(), 500);
+
+// ============================================================================
+// Keyboard and viewport
+// ============================================================================
+// Chrome on Android is told (in the viewport meta tag) to shrink the page when the
+// keyboard opens. We still track the visible area, so anything pinned to the bottom
+// can sit above the keyboard on browsers that overlay it instead, and so the field
+// being typed in is scrolled into view once the keyboard has finished opening.
+
+const root = document.documentElement;
+const isTyping = (el) => el?.matches?.('input:not([type=checkbox]):not([type=radio]), textarea, [contenteditable="true"]');
+
+function ensureVisible(el) {
+  if (!el?.isConnected) return;
+  const vv = window.visualViewport;
+  const bottom = (vv ? vv.height + vv.offsetTop : window.innerHeight) - 16;
+  const r = el.getBoundingClientRect();
+  if (r.bottom > bottom || r.top < 56) el.scrollIntoView({ block: 'center', behavior: reducedMotion() ? 'auto' : 'smooth' });
+}
+
+function syncViewport() {
+  const vv = window.visualViewport;
+  const height = vv ? vv.height : window.innerHeight;
+  const keyboard = vv ? Math.max(0, window.innerHeight - vv.height - vv.offsetTop) : 0;
+  root.style.setProperty('--vvh', `${Math.round(height)}px`);
+  root.style.setProperty('--kb', `${Math.round(keyboard)}px`);
+  mounted?.onResize?.();
+  if (isTyping(document.activeElement)) ensureVisible(document.activeElement);
+}
+
+window.visualViewport?.addEventListener('resize', syncViewport);
+window.addEventListener('resize', syncViewport);
+syncViewport();
+
+document.addEventListener('focusin', (e) => {
+  if (!isTyping(e.target)) return;
+  document.body.classList.add('typing');
+  // The keyboard animates in over ~300ms; check again once it has settled.
+  setTimeout(() => ensureVisible(e.target), 320);
+});
+document.addEventListener('focusout', () => {
+  setTimeout(() => document.body.classList.toggle('typing', isTyping(document.activeElement)), 60);
+});
+
+// Light haptic tick on Android; silently does nothing elsewhere.
+function tap(ms = 8) {
+  try {
+    navigator.vibrate?.(ms);
+  } catch {
+    /* not supported */
+  }
+}
 
 // ============================================================================
 // Shared building blocks
@@ -740,6 +823,10 @@ function homeView() {
   const rail = h('div', { class: 'rail' });
   const list = h('div', { class: 'cards' });
   const listLabel = h('span');
+  let railKey = '';
+  let listKey = '';
+  let listCodes = [];
+  const seenUnread = new Map();
 
   const codeInput = h('input', { class: 'code-input', id: 'code', maxlength: 6, placeholder: 'ABC123', autocapitalize: 'characters', autocomplete: 'off', spellcheck: 'false', enterkeyhint: 'go' });
   codeInput.addEventListener('input', () => {
@@ -783,32 +870,59 @@ function homeView() {
     if (S.me) meBtn.style.setProperty('--hue', hue(S.me.uid));
 
     const people = S.listing.reduce((n, s) => n + s.online, 0);
-    sub.replaceChildren(h('b', {}, plural(S.listing.length, 'open space')), ` · ${plural(people, 'person', 'people')} active`);
+    if (S.me) sub.replaceChildren(h('b', {}, plural(S.listing.length, 'open space')), ` · ${plural(people, 'person', 'people')} active`);
+    else sub.replaceChildren('Looking for spaces on this network…');
+
+    // Before the first sync, show placeholders instead of a misleading "nothing here".
+    if (!S.me) {
+      if (railKey !== 'loading') {
+        railKey = listKey = 'loading';
+        rail.replaceChildren(...[0, 1, 2].map(() => h('span', { class: 'rail-item' }, h('span', { class: 'skel orb-skel' }), h('span', { class: 'skel line-skel' }))));
+        list.replaceChildren(...[0, 1, 2].map(() => h('div', { class: 'card skel-card', 'aria-hidden': 'true' }, h('span', { class: 'skel orb-skel sm' }), h('span', { class: 'card-body' }, h('span', { class: 'skel line-skel w60' }), h('span', { class: 'skel line-skel w90' })))));
+      }
+      return;
+    }
 
     // Your spaces: most recent activity first, then any waiting for approval.
     const mine = [...S.spaces.values()].sort((a, b) => (b.history.at(-1)?.ts ?? 0) - (a.history.at(-1)?.ts ?? 0));
-    rail.replaceChildren(
-      ...mine.map((sp) => {
-        const unread = S.unread.get(sp.info.code) ?? 0;
-        const o = orb(sp.info.code, 64, onlineCount(sp) > 1 ? 'on' : '');
-        if (unread) o.append(h('span', { class: 'badge' }, unread > 99 ? '99+' : unread));
-        return h('a', { class: 'rail-item', href: `#/s/${sp.info.code}`, 'aria-label': `${sp.info.name}${unread ? `, ${unread} unread` : ''}` }, o, h('span', { class: 'rail-name' }, sp.info.name));
-      }),
-      ...[...S.waiting].map(([code, name]) =>
-        h('a', { class: 'rail-item waiting', href: `#/s/${code}` }, orb(code, 64), h('span', { class: 'rail-name' }, name), h('span', { class: 'rail-sub' }, 'Waiting'))),
-      h('button', { class: 'rail-item', type: 'button', onclick: openCreate }, h('span', { class: 'new-orb' }, icon('plus')), h('span', { class: 'rail-name' }, 'New')),
-    );
-    if (!mine.length && !S.waiting.size) rail.prepend(h('p', { class: 'rail-empty' }, 'Spaces you join show up here.'));
+    const rk = JSON.stringify([mine.map((sp) => [sp.info.code, sp.info.name, S.unread.get(sp.info.code) ?? 0, onlineCount(sp) > 1]), [...S.waiting]]);
+    if (rk !== railKey) {
+      const animate = railKey === 'loading' || railKey === '';
+      railKey = rk;
+      rail.replaceChildren(
+        ...mine.map((sp, i) => {
+          const code = sp.info.code;
+          const unread = S.unread.get(code) ?? 0;
+          const o = orb(code, 64, onlineCount(sp) > 1 ? 'on' : '');
+          if (unread) o.append(h('span', { class: `badge${unread > (seenUnread.get(code) ?? 0) ? ' pop' : ''}` }, unread > 99 ? '99+' : unread));
+          seenUnread.set(code, unread);
+          return h('a', { class: `rail-item${animate ? ' rise' : ''}`, style: { '--i': i }, href: `#/s/${code}`, 'aria-label': `${sp.info.name}${unread ? `, ${unread} unread` : ''}` }, o, h('span', { class: 'rail-name' }, sp.info.name));
+        }),
+        ...[...S.waiting].map(([code, name]) =>
+          h('a', { class: 'rail-item waiting', href: `#/s/${code}` }, orb(code, 64), h('span', { class: 'rail-name' }, name), h('span', { class: 'rail-sub' }, 'Waiting'))),
+        h('button', { class: 'rail-item', type: 'button', onclick: openCreate }, h('span', { class: 'new-orb' }, icon('plus')), h('span', { class: 'rail-name' }, 'New')),
+      );
+      if (!mine.length && !S.waiting.size) rail.prepend(h('p', { class: 'rail-empty' }, 'Spaces you join show up here.'));
+    }
 
     listLabel.textContent = S.listing.length > 1 ? 'Most active first' : '';
+    const lk = JSON.stringify([S.listing, [...S.spaces.keys()]]);
+    if (lk === listKey) return;
+    const animate = listKey === 'loading' || listKey === '';
+    const before = new Set(listCodes);
+    listKey = lk;
+    listCodes = S.listing.map((s) => s.code);
     if (!S.listing.length) {
-      list.replaceChildren(h('div', { class: 'empty' }, h('b', {}, 'No open spaces on this network yet.'), h('p', {}, 'Start one, or ask someone for a code.')));
+      list.replaceChildren(h('div', { class: 'empty rise' }, h('b', {}, 'No open spaces on this network yet.'), h('p', {}, 'Start one, or ask someone for a code.')));
       return;
     }
-    list.replaceChildren(...S.listing.map((s) => {
+    list.replaceChildren(...S.listing.map((s, i) => {
       const joined = S.spaces.has(s.code);
+      // Animate the first paint as a cascade, and later only spaces that just appeared.
+      const rise = animate || !before.has(s.code);
       return h('button', {
-        class: 'card',
+        class: `card${rise ? ' rise' : ''}`,
+        style: { '--i': animate ? i : 0 },
         type: 'button',
         onclick: () => (joined ? go(`/s/${s.code}`) : s.join === 'pin' ? pinSheet(s.code, s.name) : joinSpace(s.code)),
       },
@@ -838,8 +952,21 @@ function chatView(r) {
   const el = h('main', { class: 'screen chat' }, head, banners, scroller, bottom);
 
   let bottomKey = '';
+  let headKey = '';
+  let bannerKey = '';
   let composer = null;
   let first = true;
+  let stick = true; // keep the newest message in view unless the reader scrolled up
+  const known = new Set(); // ids already on screen, so only genuinely new ones animate
+  const cache = new Map(); // message id -> rendered element
+
+  const nearBottom = () => scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 120;
+  const toBottom = () => {
+    scroller.scrollTop = scroller.scrollHeight;
+  };
+  scroller.addEventListener('scroll', () => {
+    stick = nearBottom();
+  }, { passive: true });
 
   function update() {
     const sp = S.spaces.get(code);
@@ -847,6 +974,41 @@ function chatView(r) {
     S.unread.delete(code);
     const online = onlineCount(sp);
 
+    const hk = `${sp.info.name}|${online}|${sp.pending.length}`;
+    if (hk !== headKey) {
+      headKey = hk;
+      paintHead(sp, online);
+    }
+
+    const pinnedMsg = sp.pinned && sp.history.find((m) => m.id === sp.pinned);
+    const bk = `${isMod(sp) ? sp.pending.length : 0}|${pinnedMsg?.id ?? ''}`;
+    if (bk !== bannerKey) {
+      bannerKey = bk;
+      paintBanners(sp, pinnedMsg);
+    }
+
+    const ids = [...sp.history.map((m) => m.id), ...[...S.outbox.values()].filter((o) => o.space === code).map((o) => o.id)];
+    const fresh = new Set(first ? [] : ids.filter((id) => !known.has(id)));
+    for (const id of ids) known.add(id);
+    syncChildren(thread, renderThread(sp, code, fresh, cache));
+    if (first || stick) toBottom();
+    first = false;
+
+    const mode = !isMod(sp) && sp.info.rules.post === 'mods' ? 'read' : !isMod(sp) && sp.you.muted ? 'muted' : 'post';
+    const key = `${mode}|${sp.info.rules.slowMs}|${sp.info.rules.maxLen}|${sp.info.rules.quick.join('\u0001')}|${sp.info.name}|${sp.you.role}`;
+    if (key !== bottomKey) {
+      bottomKey = key;
+      composer = buildBottom(sp, code, mode, () => {
+        stick = true;
+        toBottom();
+      });
+      bottom.replaceChildren(...composer.nodes);
+    }
+    composer.refresh?.();
+    markSeen(sp, code);
+  }
+
+  function paintHead(sp, online) {
     head.replaceChildren(
       h('a', { class: 'round', href: '#/', 'aria-label': 'Back to spaces' }, icon('back')),
       orb(code, 42, online > 1 ? 'on' : ''),
@@ -856,8 +1018,9 @@ function chatView(r) {
       h('a', { class: 'round', href: `#/s/${code}/people`, 'aria-label': `People and settings${sp.pending.length ? `, ${sp.pending.length} waiting to join` : ''}` },
         icon('users'), sp.pending.length ? h('span', { class: 'mini-badge' }, sp.pending.length) : null),
     );
+  }
 
-    const pinnedMsg = sp.pinned && sp.history.find((m) => m.id === sp.pinned);
+  function paintBanners(sp, pinnedMsg) {
     banners.replaceChildren(
       ...(isMod(sp) && sp.pending.length
         ? [h('a', { class: 'banner action', href: `#/s/${code}/people` }, icon('ask'), h('span', {}, `${plural(sp.pending.length, 'person', 'people')} waiting to join`), h('b', {}, 'Review'))]
@@ -870,21 +1033,6 @@ function chatView(r) {
         }, icon('pin'), h('span', { class: 'clip' }, h('b', {}, 'Pinned'), ` · ${pinnedMsg.text}`))]
         : []),
     );
-
-    const nearBottom = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 120;
-    thread.replaceChildren(...renderThread(sp, code));
-    if (first || nearBottom) scroller.scrollTop = scroller.scrollHeight;
-    first = false;
-
-    const mode = !isMod(sp) && sp.info.rules.post === 'mods' ? 'read' : !isMod(sp) && sp.you.muted ? 'muted' : 'post';
-    const key = `${mode}|${sp.info.rules.slowMs}|${sp.info.rules.maxLen}|${sp.info.rules.quick.join('\u0001')}|${sp.info.name}|${sp.you.role}`;
-    if (key !== bottomKey) {
-      bottomKey = key;
-      composer = buildBottom(sp, code, mode);
-      bottom.replaceChildren(...composer.nodes);
-    }
-    composer.refresh?.();
-    markSeen(sp, code);
   }
 
   function tick() {
@@ -892,16 +1040,32 @@ function chatView(r) {
     if (sp && sp.info.rules.slowMs) composer?.refresh?.();
   }
 
-  return { el, update, tick };
+  // Keyboard opening shrinks the screen: keep the latest message visible.
+  function onResize() {
+    if (stick) toBottom();
+  }
+
+  return { el, update, tick, onResize };
 }
 
-function renderThread(sp, code) {
+// Moves/inserts only what changed, so messages already on screen are never
+// re-created (which would restart their animations and lose tap state).
+function syncChildren(parent, nodes) {
+  nodes.forEach((node, i) => {
+    const at = parent.childNodes[i];
+    if (at !== node) parent.insertBefore(node, at ?? null);
+  });
+  while (parent.childNodes.length > nodes.length) parent.lastChild.remove();
+}
+
+function renderThread(sp, code, fresh, cache) {
   const me = S.me?.uid;
   const items = [
     ...sp.history,
     ...[...S.outbox.values()].filter((o) => o.space === code).map((o) => ({ id: o.id, from: { uid: me, name: S.name }, text: o.text, ts: o.at, local: o })),
   ];
   if (!items.length) {
+    cache.clear();
     return [h('div', { class: 'empty chat-empty' }, orb(code, 72), h('b', {}, `Welcome to ${sp.info.name}`), h('p', {}, sp.info.description || 'Say hello. Everyone here is on the same network as you.'))];
   }
   let lastMine = -1;
@@ -910,36 +1074,68 @@ function renderThread(sp, code) {
   });
 
   const out = [];
+  const used = new Set();
+  // One cached element per message id; rebuilt in place only when its signature changes.
+  const put = (key, sig, cls, kids) => {
+    let entry = cache.get(key);
+    if (!entry) {
+      const el = h('div', { 'data-id': key });
+      entry = { el, sig: null };
+      cache.set(key, entry);
+      if (fresh.has(key)) {
+        el.classList.add('new');
+        el.addEventListener('animationend', (e) => e.target === el && el.classList.remove('new'));
+      }
+    }
+    if (entry.sig !== sig) {
+      const animating = entry.el.classList.contains('new');
+      entry.el.className = `${cls}${animating ? ' new' : ''}`;
+      entry.el.replaceChildren(...[kids()].flat(Infinity).filter((k) => k != null && k !== false));
+      entry.sig = sig;
+    }
+    used.add(key);
+    out.push(entry.el);
+  };
+  const live = () => S.spaces.get(code) ?? sp;
+
   let prev = null;
   let lastDay = '';
   items.forEach((m, i) => {
     const day = new Date(m.ts).toDateString();
     if (day !== lastDay) {
-      out.push(h('div', { class: 'day' }, dayLabel(m.ts)));
+      const label = dayLabel(m.ts);
+      put(`day:${day}`, label, 'day', () => label);
       lastDay = day;
       prev = null;
     }
-    const cont = prev && prev.from.uid === m.from.uid && m.ts - prev.ts < 5 * 60 * 1000;
+    const cont = Boolean(prev && prev.from.uid === m.from.uid && m.ts - prev.ts < 5 * 60 * 1000);
     const pinned = sp.pinned === m.id;
+    const cls = (base) => `${base}${cont ? ' cont' : ''}${pinned ? ' is-pinned' : ''}`;
+
     if (m.from.uid === me) {
-      out.push(h('div', { class: `mine${cont ? ' cont' : ''}${pinned ? ' is-pinned' : ''}`, 'data-id': m.id },
+      const showStatus = Boolean(m.local) || i === lastMine;
+      const statusKey = !showStatus ? '' : m.local ? `${m.local.state}|${m.local.reason}|${S.conn}` : `${sp.info.rules.acks}|${(m.seenBy ?? []).join(',')}|${m.seenCount ?? 0}`;
+      put(m.id, JSON.stringify(['me', m.text, m.ts, cont, pinned, Boolean(m.local), statusKey]), cls('mine'), () => [
         h('button', {
           class: `bubble${m.local?.state === 'failed' ? ' failed' : ''}${m.local ? ' pending' : ''}`,
           type: 'button',
-          onclick: () => (m.local ? m.local.state === 'failed' && outboxSheet(m.local) : messageSheet(sp, m)),
+          onclick: () => (m.local ? m.local.state === 'failed' && outboxSheet(m.local) : messageSheet(live(), m)),
         }, h('span', { class: 'tx' }, m.text), !m.local && h('span', { class: 'time' }, clock(m.ts))),
-        (m.local || i === lastMine) && mineStatus(sp, m)));
+        showStatus && mineStatus(sp, m),
+      ]);
     } else {
-      out.push(h('div', { class: `m${cont ? ' cont' : ''}${pinned ? ' is-pinned' : ''}`, 'data-id': m.id },
+      put(m.id, JSON.stringify(['them', m.text, m.ts, cont, pinned, m.from.name, m.from.role]), cls('m'), () => [
         avatar(m.from.name, m.from.uid),
-        h('button', { class: 'bubble', type: 'button', onclick: () => messageSheet(sp, m) },
+        h('button', { class: 'bubble', type: 'button', onclick: () => messageSheet(live(), m) },
           !cont && h('span', { class: 'n', style: { '--hue': hue(m.from.uid) } }, m.from.name,
             m.from.role !== 'member' && h('span', { class: 'role' }, m.from.role === 'owner' ? 'Owner' : 'Mod')),
           h('span', { class: 'tx' }, m.text),
-          h('span', { class: 'time' }, clock(m.ts)))));
+          h('span', { class: 'time' }, clock(m.ts))),
+      ]);
     }
     prev = m;
   });
+  for (const key of cache.keys()) if (!used.has(key)) cache.delete(key);
   return out;
 }
 
@@ -971,14 +1167,15 @@ function markSeen(sp, code) {
   net.send({ t: 'msg.seen', space: code, ids });
 }
 
-function buildBottom(sp, code, mode) {
+function buildBottom(sp, code, mode, onSent = () => {}) {
   if (mode === 'read') return { nodes: [h('div', { class: 'note-bar' }, icon('horn'), 'Only moderators can post in this space.')] };
   if (mode === 'muted') return { nodes: [h('div', { class: 'note-bar' }, icon('mute'), 'You’re muted here for now. You can still read along.')] };
 
   const rules = sp.info.rules;
   const ta = h('textarea', { class: 'field', rows: 1, placeholder: `Message ${sp.info.name}`, 'aria-label': `Message ${sp.info.name}`, maxlength: rules.maxLen, enterkeyhint: 'send' });
   ta.value = S.drafts.get(code) ?? '';
-  const sendBtn = h('button', { class: 'send', type: 'submit' });
+  // preventDefault on pointerdown keeps focus in the textarea, so the keyboard stays open.
+  const sendBtn = h('button', { class: 'send', type: 'submit', onpointerdown: (e) => e.preventDefault() });
   const counter = h('span', { class: 'counter', 'aria-live': 'polite' });
   const slowNote = rules.slowMs > 0 && !isMod(sp) ? h('div', { class: 'slow-note' }, `Slow mode · one message every ${fmtDuration(rules.slowMs)}`) : null;
 
@@ -1003,6 +1200,8 @@ function buildBottom(sp, code, mode) {
     S.drafts.delete(code);
     grow();
     refresh();
+    tap();
+    onSent();
   };
   ta.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
@@ -1020,11 +1219,14 @@ function buildBottom(sp, code, mode) {
   const quick = rules.quick.length
     ? h('div', { class: 'quick', role: 'group', 'aria-label': 'Quick replies' }, rules.quick.map((q) => h('button', {
       type: 'button',
+      onpointerdown: (e) => e.preventDefault(),
       onclick: () => {
         const wait = slowWait(sp, code);
         if (wait > 0) return toast(`Slow mode: you can send in ${Math.ceil(wait / 1000)} s.`);
         sendText(code, q);
         refresh();
+        tap();
+        onSent();
       },
     }, q)))
     : null;
@@ -1058,8 +1260,12 @@ function waitingView(code) {
 function outsideView(code) {
   const body = h('div', { class: 'center-body' });
   const el = h('main', { class: 'screen center-screen' }, h('a', { class: 'round corner', href: '#/', 'aria-label': 'Back to spaces' }, icon('back')), body);
+  let key = '';
   function update() {
     const listed = S.listing.find((s) => s.code === code);
+    const k = JSON.stringify([listed, S.conn]);
+    if (k === key) return;
+    key = k;
     body.replaceChildren(
       orb(code, 96),
       h('h1', {}, listed ? listed.name : `Space ${code}`),
