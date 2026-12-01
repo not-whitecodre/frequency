@@ -483,38 +483,53 @@ setInterval(() => mounted?.tick?.(), 500);
 
 const root = document.documentElement;
 const isTyping = (el) => el?.matches?.('input:not([type=checkbox]):not([type=radio]), textarea, [contenteditable="true"]');
+let lastHeight = window.innerHeight;
 
-function ensureVisible(el) {
-  if (!el?.isConnected) return;
-  const vv = window.visualViewport;
-  const bottom = (vv ? vv.height + vv.offsetTop : window.innerHeight) - 16;
-  const r = el.getBoundingClientRect();
-  if (r.bottom > bottom || r.top < 56) el.scrollIntoView({ block: 'center', behavior: reducedMotion() ? 'auto' : 'smooth' });
+// When the keyboard opens, Chrome shrinks the page in a single step, so anything
+// pinned to the bottom (sheets, the composer, the save bar) would snap up. Instead we
+// play that jump back as a short glide (FLIP), so it moves with the keyboard.
+function glide(el, fromY) {
+  if (!el?.animate || reducedMotion()) return;
+  el.animate([{ transform: `translateY(${fromY}px)` }, { transform: 'translateY(0)' }], {
+    duration: 260,
+    easing: 'cubic-bezier(.2, .8, .2, 1)',
+  });
 }
 
 function syncViewport() {
+  // Browsers that overlay the keyboard instead of resizing: lift bottom sheets by its height.
   const vv = window.visualViewport;
-  const height = vv ? vv.height : window.innerHeight;
   const keyboard = vv ? Math.max(0, window.innerHeight - vv.height - vv.offsetTop) : 0;
-  root.style.setProperty('--vvh', `${Math.round(height)}px`);
   root.style.setProperty('--kb', `${Math.round(keyboard)}px`);
-  mounted?.onResize?.();
-  if (isTyping(document.activeElement)) ensureVisible(document.activeElement);
+
+  const height = window.innerHeight;
+  const delta = height - lastHeight;
+  lastHeight = height;
+  if (Math.abs(delta) > 1) {
+    for (const el of document.querySelectorAll('.sheet-wrap.open .sheet, .chat .bottom, .dock')) glide(el, -delta);
+    mounted?.onResize?.();
+  }
+  if (!isTyping(document.activeElement)) settleTyping();
 }
 
 window.visualViewport?.addEventListener('resize', syncViewport);
 window.addEventListener('resize', syncViewport);
 syncViewport();
 
+// body.typing hides the floating button. It is added the instant a field is focused
+// (before the keyboard moves anything) and removed only once the keyboard has closed,
+// so the button never jumps around on its way in or out.
+let typingTimer = null;
+function settleTyping() {
+  clearTimeout(typingTimer);
+  typingTimer = setTimeout(() => document.body.classList.toggle('typing', isTyping(document.activeElement)), 450);
+}
 document.addEventListener('focusin', (e) => {
   if (!isTyping(e.target)) return;
+  clearTimeout(typingTimer);
   document.body.classList.add('typing');
-  // The keyboard animates in over ~300ms; check again once it has settled.
-  setTimeout(() => ensureVisible(e.target), 320);
 });
-document.addEventListener('focusout', () => {
-  setTimeout(() => document.body.classList.toggle('typing', isTyping(document.activeElement)), 60);
-});
+document.addEventListener('focusout', settleTyping);
 
 // Light haptic tick on Android; silently does nothing elsewhere.
 function tap(ms = 8) {
@@ -529,10 +544,24 @@ function tap(ms = 8) {
 // Shared building blocks
 // ============================================================================
 
+// A section that opens and closes smoothly (height + fade) instead of popping in.
+function reveal(open, ...kids) {
+  const el = h('div', { class: `reveal${open ? ' open' : ''}`, inert: !open }, h('div', { class: 'reveal-inner' }, ...kids));
+  el.setOpen = (v) => {
+    el.classList.toggle('open', v);
+    el.inert = !v;
+  };
+  return el;
+}
+
 function seg(label, options, value, onChange) {
-  const el = h('div', { class: 'seg', role: 'radiogroup', 'aria-label': label });
+  const el = h('div', { class: 'seg', role: 'radiogroup', 'aria-label': label, style: { '--n': options.length } });
   const paint = (v) => {
-    for (const b of el.children) b.setAttribute('aria-checked', String(b.dataset.v === v));
+    [...el.children].forEach((b, i) => {
+      const on = b.dataset.v === v;
+      b.setAttribute('aria-checked', String(on));
+      if (on) el.style.setProperty('--idx', i);
+    });
   };
   for (const [v, text] of options) {
     el.append(h('button', {
@@ -605,7 +634,7 @@ function openCreate() {
     const name = h('input', { class: 'field', id: 'sp-name', maxlength: 40, placeholder: 'For example: Study group', autofocus: true, autocomplete: 'off' });
     const desc = h('input', { class: 'field', id: 'sp-desc', maxlength: 120, placeholder: 'What is it for? (optional)', autocomplete: 'off' });
     const pin = h('input', { class: 'field mono-field', id: 'sp-pin', maxlength: 16, placeholder: 'At least 3 characters', autocomplete: 'off', inputmode: 'text' });
-    const pinRow = h('div', { class: 'field-row', hidden: true }, h('label', { for: 'sp-pin', class: 'label-sm' }, 'PIN'), pin);
+    const pinRow = reveal(false, h('div', { class: 'field-row' }, h('label', { for: 'sp-pin', class: 'label-sm' }, 'PIN'), pin));
     return h('form', {
       class: 'sheet-body',
       onsubmit: (e) => {
@@ -637,8 +666,7 @@ function openCreate() {
     h('div', { class: 'field-row' }, h('span', { class: 'label-sm' }, 'Who can get in'),
       seg('Who can get in', [['open', 'Anyone'], ['pin', 'With PIN'], ['approval', 'I approve']], 'open', (v) => {
         draft.join = v;
-        pinRow.hidden = v !== 'pin';
-        if (v === 'pin') pin.focus();
+        pinRow.setOpen(v === 'pin');
       })),
     pinRow,
     toggleRow('Show on the nearby list', 'Off means people need the code to find it.', true, (v) => (draft.listed = v)),
@@ -1040,9 +1068,10 @@ function chatView(r) {
     if (sp && sp.info.rules.slowMs) composer?.refresh?.();
   }
 
-  // Keyboard opening shrinks the screen: keep the latest message visible.
+  // The keyboard shrank (or grew) the screen. The list keeps its scroll position, so
+  // glide it to the newest message rather than jumping, in step with the composer.
   function onResize() {
-    if (stick) toBottom();
+    if (stick) scroller.scrollTo({ top: scroller.scrollHeight, behavior: reducedMotion() ? 'auto' : 'smooth' });
   }
 
   return { el, update, tick, onResize };
@@ -1349,7 +1378,7 @@ function rulesView(r) {
   const name = h('input', { class: 'field', id: 'r-name', maxlength: 40, value: sp.info.name, autocomplete: 'off' });
   const desc = h('input', { class: 'field', id: 'r-desc', maxlength: 120, value: sp.info.description, placeholder: 'What is it for?', autocomplete: 'off' });
   const pin = h('input', { class: 'field mono-field', id: 'r-pin', maxlength: 16, placeholder: wasPin ? 'Leave empty to keep the current PIN' : 'At least 3 characters', autocomplete: 'off' });
-  const pinRow = h('div', { class: 'field-row', hidden: d.join !== 'pin' }, h('label', { for: 'r-pin', class: 'label-sm' }, wasPin ? 'New PIN' : 'PIN'), pin);
+  const pinRow = reveal(d.join === 'pin', h('div', { class: 'field-row' }, h('label', { for: 'r-pin', class: 'label-sm' }, wasPin ? 'New PIN' : 'PIN'), pin));
 
   const chips = h('div', { class: 'chips' });
   const qInput = h('input', { class: 'field', id: 'r-quick', maxlength: 40, placeholder: 'Add a reply, for example: On my way', autocomplete: 'off', enterkeyhint: 'done' });
@@ -1416,7 +1445,7 @@ function rulesView(r) {
         h('div', { class: 'set' }, h('div', { class: 'l' }, 'Who can get in'), h('div', { class: 'hint' }, 'Anyone, people with the PIN, or only people you approve.'),
           seg('Who can get in', [['open', 'Anyone'], ['pin', 'With PIN'], ['approval', 'I approve']], d.join, (v) => {
             d.join = v;
-            pinRow.hidden = v !== 'pin';
+            pinRow.setOpen(v === 'pin');
           })),
         pinRow,
         toggleRow('Show on the nearby list', 'Off means people need the code to find it.', d.listed, (v) => (d.listed = v))),

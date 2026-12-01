@@ -130,7 +130,7 @@ let closeCurrent = null;
 export function sheet(label, build) {
   closeCurrent?.();
   const prevFocus = document.activeElement;
-  const panel = h('div', { class: 'sheet', role: 'dialog', 'aria-modal': 'true', 'aria-label': label });
+  const panel = h('div', { class: 'sheet', role: 'dialog', 'aria-modal': 'true', 'aria-label': label, tabindex: '-1' });
   const wrap = h('div', { class: 'sheet-wrap' }, h('div', { class: 'backdrop', onclick: () => close() }), panel);
 
   const onKey = (e) => {
@@ -152,9 +152,16 @@ export function sheet(label, build) {
   closeCurrent = close;
   requestAnimationFrame(() => {
     wrap.classList.add('open');
-    const first = panel.querySelector('[autofocus]');
-    (first ?? panel).focus?.({ preventScroll: true });
+    panel.focus({ preventScroll: true });
   });
+  // Focus the first field only after the sheet has finished sliding up, so the
+  // keyboard opening and the sheet opening don't fight each other.
+  const first = panel.querySelector('[autofocus]');
+  if (first) {
+    setTimeout(() => {
+      if (closeCurrent === close && first.isConnected) first.focus({ preventScroll: true });
+    }, 340);
+  }
   return close;
 }
 
