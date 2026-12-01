@@ -3,7 +3,6 @@ import qrcode from 'qrcode-terminal';
 import { createApp } from './app.js';
 
 const port = Number(process.env.PORT) || 3000;
-const pin = process.env.ROOM_PIN || '';
 
 // Private-range IPv4 addresses first: that's the router's LAN, not a VPN/docker bridge.
 export function lanAddresses() {
@@ -19,7 +18,7 @@ export function lanAddresses() {
   return found.sort((a, b) => a.rank - b.rank).map((f) => f.address);
 }
 
-const { server } = createApp({ pin });
+const { server } = createApp();
 
 server.listen(port, '0.0.0.0', () => {
   const ips = lanAddresses();
@@ -29,7 +28,7 @@ server.listen(port, '0.0.0.0', () => {
     return;
   }
   for (const ip of ips) console.log(`  http://${ip}:${port}`);
-  console.log(pin ? '\n  Room PIN is ON.\n' : '\n  Room PIN is off (set ROOM_PIN=1234 to require one).\n');
+  console.log('');
   console.log('  Scan to join:\n');
   qrcode.generate(`http://${ips[0]}:${port}`, { small: true });
 });

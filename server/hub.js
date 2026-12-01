@@ -1,29 +1,78 @@
-// Pure message-hub logic. No sockets, no timers, no I/O: every connection is a
-// `{ send(obj), close() }` object, so the whole protocol is unit-testable.
+// Pure hub logic for a LAN chat made of "spaces". No sockets, no timers, no I/O:
+// every connection is a `{ send(obj), close() }` object, so the whole protocol is
+// unit-testable without a network.
 //
-// Wire protocol (JSON, one object per frame)
-//   client -> server
-//     { t: 'join', clientId, name, role: 'mixer' | 'team', pin? }
-//     { t: 'note', id, preset?: <presetId>, text?: <string> }
-//     { t: 'seen' | 'done', id }              (mixer only)
-//   server -> client
-//     { t: 'welcome', you, presets, history, users }
-//     { t: 'note', msg }                      (new note, broadcast)
-//     { t: 'ack', id, status }                (to sender: 'sent' | 'delivered')
-//     { t: 'status', id, status, by }         ('delivered' | 'seen' | 'done')
-//     { t: 'presence', users }
-//     { t: 'error', code, retryAfterMs? }
+// Identity: a device keeps a secret `clientId` (never sent to other people) and
+// gets a public `uid`. Roles and memberships hang off the secret id, so nobody can
+// take over someone else's seat or owner role by copying what they see on screen.
+//
+// Client -> server (every frame is JSON with a `t` field)
+//   hello         { clientId, name }
+//   space.list
+//   space.create  { name, description?, rules?, pin? }
+//   space.join    { space, pin? }
+//   space.leave   { space }
+//   space.update  { space, name?, description?, rules?, pin? }      owner
+//   space.delete  { space }                                        owner
+//   msg.send      { space, id, text }
+//   msg.seen      { space, ids: [id] }
+//   join.approve  { space, uid } / join.deny { space, uid }        moderator+
+//   mod.mute      { space, uid, ms? }  (ms: 0 unmutes)             moderator+
+//   mod.kick      { space, uid, ban? }                             moderator+
+//   mod.role      { space, uid, role: 'moderator' | 'member' }     owner
+//   mod.pin       { space, id | null }                             moderator+
+//   mod.remove    { space, id }                                    moderator+
+//
+// Server -> client
+//   ready, spaces, joined, join.pending, join.request, left, kicked, closed,
+//   members, msg, ack, receipts, pinned, removed, rules, error
 
-import { timingSafeEqual } from 'node:crypto';
+import { randomBytes, randomInt, timingSafeEqual } from 'node:crypto';
 
-export const ROLES = ['mixer', 'team'];
-export const STATUS_ORDER = { sent: 0, delivered: 1, seen: 2, done: 3 };
+export const ROLES = ['member', 'moderator', 'owner'];
+const RANK = { member: 0, moderator: 1, owner: 2 };
+export const JOIN_MODES = ['open', 'pin', 'approval'];
+export const POST_MODES = ['everyone', 'mods'];
 
-const CONTROL_CHARS = /[\u0000-\u0008\u000B-\u001F\u007F\u2028\u2029]/g;
+export const DEFAULT_RULES = Object.freeze({
+  join: 'open', //      open | pin | approval
+  listed: true, //      show in the public list (false = join by code only)
+  post: 'everyone', //  everyone | mods (announcement mode)
+  slowMs: 0, //         minimum gap between a member's messages (mods exempt)
+  maxLen: 280, //       max characters per message
+  acks: false, //       members can mark messages as seen
+  quick: [], //         optional one-tap replies, defined by the owner
+});
+
+const LIMITS = {
+  maxName: 24,
+  maxSpaceName: 40,
+  maxDescription: 120,
+  maxSpaces: 100,
+  maxSpacesPerOwner: 5,
+  maxMembers: 300,
+  maxPending: 50,
+  historyLimit: 200,
+  maxQuick: 12,
+  maxQuickLen: 40,
+  maxMuteMs: 24 * 60 * 60 * 1000,
+  defaultMuteMs: 10 * 60 * 1000,
+};
+
+const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // no 0/O/1/I
+
+function stripControl(value) {
+  let out = '';
+  for (const ch of value) {
+    const c = ch.codePointAt(0);
+    out += c < 32 || c === 127 || c === 0x2028 || c === 0x2029 ? ' ' : ch;
+  }
+  return out;
+}
 
 export function cleanText(value, max) {
   if (typeof value !== 'string') return '';
-  return value.replace(CONTROL_CHARS, '').replace(/\s+/g, ' ').trim().slice(0, max);
+  return stripControl(value).replace(/\s+/g, ' ').trim().slice(0, max);
 }
 
 function safeEqual(a, b) {
@@ -32,224 +81,623 @@ function safeEqual(a, b) {
   return ab.length === bb.length && timingSafeEqual(ab, bb);
 }
 
+// Validates and merges rule changes. Returns { rules } or { error }.
+export function buildRules(input, base = DEFAULT_RULES) {
+  const rules = { ...base, quick: [...base.quick] };
+  if (input == null) return { rules };
+  if (typeof input !== 'object' || Array.isArray(input)) return { error: 'bad_rules' };
+
+  if ('join' in input) {
+    if (!JOIN_MODES.includes(input.join)) return { error: 'bad_rules' };
+    rules.join = input.join;
+  }
+  if ('post' in input) {
+    if (!POST_MODES.includes(input.post)) return { error: 'bad_rules' };
+    rules.post = input.post;
+  }
+  for (const key of ['listed', 'acks']) {
+    if (key in input) {
+      if (typeof input[key] !== 'boolean') return { error: 'bad_rules' };
+      rules[key] = input[key];
+    }
+  }
+  if ('slowMs' in input) {
+    if (!Number.isInteger(input.slowMs) || input.slowMs < 0 || input.slowMs > 300000) {
+      return { error: 'bad_rules' };
+    }
+    rules.slowMs = input.slowMs;
+  }
+  if ('maxLen' in input) {
+    if (!Number.isInteger(input.maxLen) || input.maxLen < 20 || input.maxLen > 1000) {
+      return { error: 'bad_rules' };
+    }
+    rules.maxLen = input.maxLen;
+  }
+  if ('quick' in input) {
+    if (!Array.isArray(input.quick) || input.quick.length > 40) return { error: 'bad_rules' };
+    const seen = new Set();
+    const quick = [];
+    for (const item of input.quick) {
+      const text = cleanText(item, LIMITS.maxQuickLen);
+      if (text && !seen.has(text)) {
+        seen.add(text);
+        quick.push(text);
+      }
+    }
+    if (quick.length > LIMITS.maxQuick) return { error: 'too_many_quick' };
+    rules.quick = quick;
+  }
+  return { rules };
+}
+
 export class Hub {
-  constructor({
-    presets = [],
-    pin = '',
-    now = () => Date.now(),
-    historyLimit = 100,
-    maxText = 280,
-    maxName = 24,
-    rate = { max: 6, perMs: 5000 },
-  } = {}) {
-    this.presets = presets;
-    this.presetById = new Map(presets.map((p) => [p.id, p]));
-    this.pin = pin;
+  constructor({ now = () => Date.now(), limits = {}, rate = { max: 8, perMs: 5000 } } = {}) {
     this.now = now;
-    this.historyLimit = historyLimit;
-    this.maxText = maxText;
-    this.maxName = maxName;
+    this.limits = { ...LIMITS, ...limits };
     this.rate = rate;
 
-    this.sessions = new Map(); // conn -> session
-    this.byClient = new Map(); // clientId -> conn
-    this.history = []; // oldest first
-    this.byId = new Map(); // note id -> msg (only ids still in history)
+    this.users = new Map(); //       clientId -> user (persists across reconnects)
+    this.byUid = new Map(); //       public uid -> user
+    this.sessions = new Map(); //    conn -> user
+    this.spaces = new Map(); //      code -> space
+    this.memberships = new Map(); // clientId -> Set(code)
   }
 
-  // ---- connection lifecycle -------------------------------------------------
+  // ---- entry points ---------------------------------------------------------
 
   handle(conn, raw) {
     let data;
     try {
       data = typeof raw === 'string' ? JSON.parse(raw) : raw;
     } catch {
-      return this.#error(conn, 'bad_json');
+      return this.#err(conn, 'bad_json');
     }
     if (!data || typeof data !== 'object' || typeof data.t !== 'string') {
-      return this.#error(conn, 'bad_frame');
+      return this.#err(conn, 'bad_frame');
     }
-    if (data.t === 'join') return this.#join(conn, data);
+    if (data.t === 'hello') return this.#hello(conn, data);
 
-    const session = this.sessions.get(conn);
-    if (!session) return this.#error(conn, 'not_joined');
+    const user = this.sessions.get(conn);
+    if (!user) return this.#err(conn, 'not_ready', { ref: data.t });
+    // Blanket flood guard on top of the per-feature limits.
+    if (this.#bucket(user, 'frames', 60, 5000) > 0) return this.#err(conn, 'rate_limited', { ref: data.t });
 
     switch (data.t) {
-      case 'note':
-        return this.#note(conn, session, data);
-      case 'seen':
-      case 'done':
-        return this.#mark(conn, session, data);
+      case 'space.list':
+        return conn.send({ t: 'spaces', spaces: this.#listing() });
+      case 'space.create':
+        return this.#create(conn, user, data);
+      case 'space.join':
+        return this.#join(conn, user, data);
+      case 'space.leave':
+        return this.#leave(conn, user, data);
+      case 'space.update':
+        return this.#update(conn, user, data);
+      case 'space.delete':
+        return this.#delete(conn, user, data);
+      case 'msg.send':
+        return this.#send(conn, user, data);
+      case 'msg.seen':
+        return this.#seen(conn, user, data);
+      case 'join.approve':
+      case 'join.deny':
+        return this.#decide(conn, user, data);
+      case 'mod.mute':
+        return this.#mute(conn, user, data);
+      case 'mod.kick':
+        return this.#kick(conn, user, data);
+      case 'mod.role':
+        return this.#role(conn, user, data);
+      case 'mod.pin':
+        return this.#pin(conn, user, data);
+      case 'mod.remove':
+        return this.#remove(conn, user, data);
       default:
-        return this.#error(conn, 'unknown_type');
+        return this.#err(conn, 'unknown_type', { ref: data.t });
     }
   }
 
   disconnect(conn) {
-    const session = this.sessions.get(conn);
-    if (!session) return;
+    const user = this.sessions.get(conn);
+    if (!user) return; // stale socket already replaced by a newer one
     this.sessions.delete(conn);
-    if (this.byClient.get(session.clientId) === conn) this.byClient.delete(session.clientId);
-    this.#broadcastPresence();
+    if (user.conn === conn) user.conn = null;
+    this.#presenceFor(user);
   }
 
-  users() {
-    return [...this.sessions.values()].map((s) => ({
-      clientId: s.clientId,
-      name: s.name,
-      role: s.role,
-    }));
-  }
+  // ---- identity -------------------------------------------------------------
 
-  mixerOnline() {
-    for (const s of this.sessions.values()) if (s.role === 'mixer') return true;
-    return false;
-  }
+  #hello(conn, d) {
+    const clientId = cleanText(d.clientId, 64);
+    const name = cleanText(d.name, this.limits.maxName);
+    if (!clientId) return this.#err(conn, 'bad_client', { ref: 'hello' });
+    if (!name) return this.#err(conn, 'bad_name', { ref: 'hello' });
 
-  // ---- handlers -------------------------------------------------------------
-
-  #join(conn, data) {
-    if (this.pin && !safeEqual(data.pin ?? '', this.pin)) {
-      return this.#error(conn, 'bad_pin');
+    let user = this.users.get(clientId);
+    if (!user) {
+      user = { clientId, uid: this.#newUid(), name, conn: null, stamps: new Map() };
+      this.users.set(clientId, user);
+      this.byUid.set(user.uid, user);
     }
-    const name = cleanText(data.name, this.maxName);
-    const clientId = cleanText(data.clientId, 64);
-    if (!name) return this.#error(conn, 'bad_name');
-    if (!clientId) return this.#error(conn, 'bad_client');
-    if (!ROLES.includes(data.role)) return this.#error(conn, 'bad_role');
+    user.name = name;
 
-    // Same device reconnecting (e.g. after a Wi-Fi drop): replace the stale socket.
-    const previous = this.byClient.get(clientId);
-    if (previous && previous !== conn) {
-      this.sessions.delete(previous);
+    // Same device reconnecting after a Wi-Fi drop: retire the stale socket.
+    const stale = user.conn;
+    if (stale && stale !== conn) {
+      this.sessions.delete(stale);
       try {
-        previous.close();
+        stale.close();
       } catch {
         /* already gone */
       }
     }
-    // Same socket joining again (e.g. changed role): drop the old session entry.
-    this.sessions.delete(conn);
+    // This socket was a different identity before: detach it.
+    const previous = this.sessions.get(conn);
+    if (previous && previous !== user) {
+      previous.conn = null;
+      this.#presenceFor(previous);
+    }
 
-    const session = { clientId, name, role: data.role, stamps: [] };
-    this.sessions.set(conn, session);
-    this.byClient.set(clientId, conn);
+    user.conn = conn;
+    this.sessions.set(conn, user);
 
-    conn.send({
-      t: 'welcome',
-      you: { clientId, name, role: session.role },
-      presets: this.presets,
-      history: this.history,
-      users: this.users(),
-    });
-    this.#broadcastPresence();
+    for (const code of this.#codesOf(user)) {
+      const member = this.spaces.get(code)?.members.get(clientId);
+      if (member) member.name = name;
+    }
 
-    // A mixer arriving means everything still 'sent' has now been delivered.
-    if (session.role === 'mixer') this.#deliverPending();
+    conn.send({ t: 'ready', you: { uid: user.uid, name }, spaces: this.#listing() });
+    for (const code of this.#codesOf(user)) conn.send(this.#joinedFrame(this.spaces.get(code), user));
+    this.#presenceFor(user);
   }
 
-  #note(conn, session, data) {
-    const id = cleanText(data.id, 64);
-    if (!id) return this.#error(conn, 'bad_id');
+  // ---- spaces ---------------------------------------------------------------
+
+  #create(conn, user, d) {
+    const name = cleanText(d.name, this.limits.maxSpaceName);
+    if (name.length < 2) return this.#err(conn, 'bad_name', { ref: 'space.create' });
+    if (this.spaces.size >= this.limits.maxSpaces) return this.#err(conn, 'too_many_spaces');
+    const owned = [...this.spaces.values()].filter((s) => s.ownerId === user.clientId).length;
+    if (owned >= this.limits.maxSpacesPerOwner) return this.#err(conn, 'too_many_owned');
+
+    const built = buildRules(d.rules);
+    if (built.error) return this.#err(conn, built.error, { ref: 'space.create' });
+    const pin = this.#pinFor(built.rules, d.pin, '');
+    if (pin.error) return this.#err(conn, pin.error, { ref: 'space.create' });
+
+    const space = {
+      code: this.#newCode(),
+      name,
+      description: cleanText(d.description, this.limits.maxDescription),
+      rules: built.rules,
+      pin: pin.value,
+      ownerId: user.clientId,
+      members: new Map(),
+      pending: new Map(),
+      banned: new Set(),
+      history: [],
+      byId: new Map(),
+      seen: new Map(), // msg id -> Map(uid -> name)
+      pinned: null,
+      createdAt: this.now(),
+    };
+    this.spaces.set(space.code, space);
+    this.#addMember(space, user, 'owner');
+    conn.send(this.#joinedFrame(space, user));
+    this.#broadcastListing();
+  }
+
+  #join(conn, user, d) {
+    const space = this.#find(d.space);
+    if (!space) return this.#err(conn, 'no_space', { ref: 'space.join' });
+    if (space.members.has(user.clientId)) return conn.send(this.#joinedFrame(space, user));
+    if (space.banned.has(user.clientId)) return this.#err(conn, 'banned', { space: space.code });
+    if (space.members.size >= this.limits.maxMembers) return this.#err(conn, 'space_full', { space: space.code });
+
+    if (space.rules.join === 'pin') {
+      if (!safeEqual(d.pin ?? '', space.pin)) return this.#err(conn, 'bad_pin', { space: space.code });
+    } else if (space.rules.join === 'approval') {
+      if (!space.pending.has(user.clientId)) {
+        if (space.pending.size >= this.limits.maxPending) return this.#err(conn, 'too_many_pending');
+        space.pending.set(user.clientId, { uid: user.uid, name: user.name, at: this.now() });
+        this.#toMods(space, { t: 'join.request', space: space.code, uid: user.uid, name: user.name });
+      }
+      return conn.send({ t: 'join.pending', space: space.code, name: space.name });
+    }
+    this.#addMember(space, user, 'member');
+    conn.send(this.#joinedFrame(space, user));
+    this.#presence(space);
+  }
+
+  #leave(conn, user, d) {
+    const space = this.#find(d.space);
+    if (!space) return this.#err(conn, 'no_space', { ref: 'space.leave' });
+    if (space.pending.delete(user.clientId)) return conn.send({ t: 'left', space: space.code });
+    if (!space.members.has(user.clientId)) return this.#err(conn, 'not_member', { space: space.code });
+
+    this.#dropMember(space, user.clientId);
+    conn.send({ t: 'left', space: space.code });
+
+    if (space.ownerId === user.clientId) {
+      // Hand the space to the longest-standing moderator, else the longest-standing member.
+      const rest = [...space.members.entries()];
+      const heir = rest.find(([, m]) => m.role === 'moderator') ?? rest[0];
+      if (!heir) return this.#close(space);
+      space.ownerId = heir[0];
+      heir[1].role = 'owner';
+    }
+    this.#presence(space);
+    this.#broadcastListing();
+  }
+
+  #update(conn, user, d) {
+    const ctx = this.#ctx(conn, user, d, 'owner');
+    if (!ctx) return;
+    const { space } = ctx;
+
+    let name = space.name;
+    if ('name' in d) {
+      name = cleanText(d.name, this.limits.maxSpaceName);
+      if (name.length < 2) return this.#err(conn, 'bad_name', { ref: 'space.update' });
+    }
+    const built = buildRules(d.rules, space.rules);
+    if (built.error) return this.#err(conn, built.error, { ref: 'space.update' });
+    const pin = this.#pinFor(built.rules, d.pin, space.pin);
+    if (pin.error) return this.#err(conn, pin.error, { ref: 'space.update' });
+
+    space.name = name;
+    if ('description' in d) space.description = cleanText(d.description, this.limits.maxDescription);
+    space.rules = built.rules;
+    space.pin = pin.value;
+    this.#broadcast(space, { t: 'rules', space: space.code, name: space.name, description: space.description, rules: space.rules });
+    this.#broadcastListing();
+  }
+
+  #delete(conn, user, d) {
+    const ctx = this.#ctx(conn, user, d, 'owner');
+    if (!ctx) return;
+    this.#close(ctx.space);
+  }
+
+  // ---- messages -------------------------------------------------------------
+
+  #send(conn, user, d) {
+    const ctx = this.#ctx(conn, user, d, 'member');
+    if (!ctx) return;
+    const { space, member } = ctx;
+    const id = cleanText(d.id, 64);
+    if (!id) return this.#err(conn, 'bad_id', { space: space.code });
 
     // Idempotent resend (client retried after a reconnect): re-ack, don't re-broadcast.
-    const existing = this.byId.get(id);
+    const existing = space.byId.get(id);
     if (existing) {
-      if (existing.from.clientId === session.clientId) {
-        conn.send({ t: 'ack', id, status: existing.status });
-      }
+      if (existing.from.uid === user.uid) conn.send({ t: 'ack', space: space.code, id, ts: existing.ts });
       return;
     }
 
-    let text = '';
-    let presetId = null;
-    if (data.preset != null) {
-      const preset = this.presetById.get(data.preset);
-      if (!preset) return this.#error(conn, 'bad_preset');
-      text = preset.label;
-      presetId = preset.id;
-    } else {
-      text = cleanText(data.text, this.maxText);
+    const t = this.now();
+    const mod = RANK[member.role] >= RANK.moderator;
+    if (!mod) {
+      if (space.rules.post === 'mods') return this.#err(conn, 'read_only', { space: space.code, id });
+      if (member.mutedUntil > t) {
+        return this.#err(conn, 'muted', { space: space.code, id, retryAfterMs: member.mutedUntil - t });
+      }
+      const gap = member.lastPostAt + space.rules.slowMs - t;
+      if (space.rules.slowMs > 0 && gap > 0) {
+        return this.#err(conn, 'slow_mode', { space: space.code, id, retryAfterMs: gap });
+      }
     }
-    if (!text) return this.#error(conn, 'empty_note');
+    const text = cleanText(d.text, space.rules.maxLen);
+    if (!text) return this.#err(conn, 'empty', { space: space.code, id });
+    const wait = this.#bucket(user, 'send', this.rate.max, this.rate.perMs);
+    if (wait > 0) return this.#err(conn, 'rate_limited', { space: space.code, id, retryAfterMs: wait });
 
-    const wait = this.#rateLimit(session);
-    if (wait > 0) return this.#error(conn, 'rate_limited', { retryAfterMs: wait, id });
-
-    const delivered = this.mixerOnline();
     const msg = {
       id,
-      from: { clientId: session.clientId, name: session.name, role: session.role },
+      space: space.code,
+      from: { uid: user.uid, name: member.name, role: member.role },
       text,
-      preset: presetId,
-      ts: this.now(),
-      status: delivered ? 'delivered' : 'sent',
+      quick: space.rules.quick.includes(text),
+      ts: t,
     };
-    this.#remember(msg);
-
-    conn.send({ t: 'ack', id, status: msg.status });
-    this.#broadcast({ t: 'note', msg }, conn);
-  }
-
-  #mark(conn, session, data) {
-    if (session.role !== 'mixer') return this.#error(conn, 'forbidden');
-    const msg = this.byId.get(cleanText(data.id, 64));
-    if (!msg) return this.#error(conn, 'unknown_note');
-    // Statuses only move forward (a late 'seen' must not undo 'done').
-    if (STATUS_ORDER[data.t] <= STATUS_ORDER[msg.status]) return;
-    msg.status = data.t;
-    this.#broadcast({ t: 'status', id: msg.id, status: msg.status, by: session.name });
-  }
-
-  // ---- internals ------------------------------------------------------------
-
-  #deliverPending() {
-    for (const msg of this.history) {
-      if (msg.status !== 'sent') continue;
-      msg.status = 'delivered';
-      this.#broadcast({ t: 'status', id: msg.id, status: 'delivered', by: null });
+    member.lastPostAt = t;
+    space.history.push(msg);
+    space.byId.set(id, msg);
+    while (space.history.length > this.limits.historyLimit) {
+      const old = space.history.shift();
+      space.byId.delete(old.id);
+      space.seen.delete(old.id);
+      if (space.pinned === old.id) space.pinned = null;
     }
+    conn.send({ t: 'ack', space: space.code, id, ts: t });
+    this.#broadcast(space, { t: 'msg', msg }, conn);
   }
 
-  #remember(msg) {
-    this.history.push(msg);
-    this.byId.set(msg.id, msg);
-    while (this.history.length > this.historyLimit) {
-      const old = this.history.shift();
-      this.byId.delete(old.id);
+  #seen(conn, user, d) {
+    const ctx = this.#ctx(conn, user, d, 'member');
+    if (!ctx) return;
+    const { space } = ctx;
+    if (!space.rules.acks || !Array.isArray(d.ids)) return;
+
+    const items = [];
+    for (const raw of d.ids.slice(0, 50)) {
+      const id = cleanText(raw, 64);
+      const msg = space.byId.get(id);
+      if (!msg || msg.from.uid === user.uid) continue;
+      let seen = space.seen.get(id);
+      if (!seen) space.seen.set(id, (seen = new Map()));
+      if (seen.has(user.uid)) continue;
+      seen.set(user.uid, user.name);
+      items.push({ id, seenBy: [...seen.values()].slice(0, 20), count: seen.size });
     }
+    if (items.length) this.#broadcast(space, { t: 'receipts', space: space.code, items });
   }
 
-  // Sliding window. Returns ms to wait (0 = allowed) and records the attempt.
-  #rateLimit(session) {
+  // ---- moderation -----------------------------------------------------------
+
+  #decide(conn, user, d) {
+    const ctx = this.#ctx(conn, user, d, 'moderator');
+    if (!ctx) return;
+    const { space } = ctx;
+    const target = this.byUid.get(cleanText(d.uid, 16));
+    if (!target || !space.pending.has(target.clientId)) return this.#err(conn, 'no_request', { space: space.code });
+    space.pending.delete(target.clientId);
+
+    if (d.t === 'join.deny') {
+      target.conn?.send({ t: 'left', space: space.code, denied: true });
+    } else if (space.members.size < this.limits.maxMembers && !space.banned.has(target.clientId)) {
+      this.#addMember(space, target, 'member');
+      target.conn?.send(this.#joinedFrame(space, target));
+      this.#presence(space);
+    }
+    this.#toMods(space, { t: 'join.resolved', space: space.code, uid: target.uid });
+  }
+
+  #mute(conn, user, d) {
+    const ctx = this.#ctx(conn, user, d, 'moderator');
+    const t = ctx && this.#target(conn, ctx, d.uid);
+    if (!t) return;
+    let ms = d.ms === undefined ? this.limits.defaultMuteMs : d.ms;
+    if (!Number.isInteger(ms) || ms < 0 || ms > this.limits.maxMuteMs) return this.#err(conn, 'bad_duration');
+    t.member.mutedUntil = ms === 0 ? 0 : this.now() + ms;
+    this.#presence(ctx.space);
+  }
+
+  #kick(conn, user, d) {
+    const ctx = this.#ctx(conn, user, d, 'moderator');
+    const t = ctx && this.#target(conn, ctx, d.uid);
+    if (!t) return;
+    const { space } = ctx;
+    const ban = d.ban === true;
+    this.#dropMember(space, t.user.clientId);
+    if (ban) space.banned.add(t.user.clientId);
+    t.user.conn?.send({ t: 'kicked', space: space.code, banned: ban });
+    this.#presence(space);
+    this.#broadcastListing();
+  }
+
+  #role(conn, user, d) {
+    const ctx = this.#ctx(conn, user, d, 'owner');
+    const t = ctx && this.#target(conn, ctx, d.uid);
+    if (!t) return;
+    if (d.role !== 'moderator' && d.role !== 'member') return this.#err(conn, 'bad_role');
+    t.member.role = d.role;
+    this.#presence(ctx.space);
+  }
+
+  #pin(conn, user, d) {
+    const ctx = this.#ctx(conn, user, d, 'moderator');
+    if (!ctx) return;
+    const { space } = ctx;
+    const id = d.id == null ? null : cleanText(d.id, 64);
+    if (id !== null && !space.byId.has(id)) return this.#err(conn, 'unknown_message', { space: space.code });
+    space.pinned = id;
+    this.#broadcast(space, { t: 'pinned', space: space.code, id });
+  }
+
+  #remove(conn, user, d) {
+    const ctx = this.#ctx(conn, user, d, 'moderator');
+    if (!ctx) return;
+    const { space } = ctx;
+    const id = cleanText(d.id, 64);
+    const msg = space.byId.get(id);
+    if (!msg) return this.#err(conn, 'unknown_message', { space: space.code });
+    space.byId.delete(id);
+    space.seen.delete(id);
+    space.history = space.history.filter((m) => m.id !== id);
+    if (space.pinned === id) space.pinned = null;
+    this.#broadcast(space, { t: 'removed', space: space.code, id });
+  }
+
+  // ---- helpers --------------------------------------------------------------
+
+  // Resolves the space + the caller's membership and checks they hold `min` role.
+  #ctx(conn, user, d, min) {
+    const space = this.#find(d.space);
+    if (!space) return void this.#err(conn, 'no_space', { ref: d.t });
+    const member = space.members.get(user.clientId);
+    if (!member) return void this.#err(conn, 'not_member', { space: space.code });
+    if (RANK[member.role] < RANK[min]) return void this.#err(conn, 'forbidden', { space: space.code });
+    return { space, member, user };
+  }
+
+  // Resolves a moderation target who must rank strictly below the actor.
+  #target(conn, ctx, uid) {
+    const user = this.byUid.get(cleanText(uid, 16));
+    const member = user && ctx.space.members.get(user.clientId);
+    if (!member) return void this.#err(conn, 'no_member', { space: ctx.space.code });
+    if (RANK[member.role] >= RANK[ctx.member.role]) {
+      return void this.#err(conn, 'forbidden', { space: ctx.space.code });
+    }
+    return { user, member };
+  }
+
+  #pinFor(rules, input, current) {
+    if (rules.join !== 'pin') return { value: '' };
+    const pin = input == null ? current : cleanText(String(input), 16);
+    if (pin.length < 3) return { error: 'pin_required' };
+    return { value: pin };
+  }
+
+  #find(code) {
+    if (typeof code !== 'string') return null;
+    return this.spaces.get(cleanText(code, 12).toUpperCase()) ?? null;
+  }
+
+  #codesOf(user) {
+    return [...(this.memberships.get(user.clientId) ?? [])];
+  }
+
+  #addMember(space, user, role) {
+    space.members.set(user.clientId, {
+      uid: user.uid,
+      name: user.name,
+      role,
+      mutedUntil: 0,
+      lastPostAt: -Infinity,
+      joinedAt: this.now(),
+    });
+    let set = this.memberships.get(user.clientId);
+    if (!set) this.memberships.set(user.clientId, (set = new Set()));
+    set.add(space.code);
+    space.pending.delete(user.clientId);
+  }
+
+  #dropMember(space, clientId) {
+    space.members.delete(clientId);
+    this.memberships.get(clientId)?.delete(space.code);
+  }
+
+  #close(space) {
+    const frame = { t: 'closed', space: space.code };
+    for (const clientId of space.members.keys()) {
+      this.users.get(clientId)?.conn?.send(frame);
+      this.memberships.get(clientId)?.delete(space.code);
+    }
+    for (const clientId of space.pending.keys()) this.users.get(clientId)?.conn?.send(frame);
+    this.spaces.delete(space.code);
+    this.#broadcastListing();
+  }
+
+  #view(space) {
+    return {
+      code: space.code,
+      name: space.name,
+      description: space.description,
+      rules: space.rules,
+      createdAt: space.createdAt,
+    };
+  }
+
+  #membersOf(space) {
     const t = this.now();
-    const { max, perMs } = this.rate;
-    session.stamps = session.stamps.filter((s) => t - s < perMs);
-    if (session.stamps.length >= max) return perMs - (t - session.stamps[0]);
-    session.stamps.push(t);
+    return [...space.members.values()].map((m) => ({
+      uid: m.uid,
+      name: m.name,
+      role: m.role,
+      online: Boolean(this.byUid.get(m.uid)?.conn),
+      muted: m.mutedUntil > t,
+    }));
+  }
+
+  #joinedFrame(space, user) {
+    const member = space.members.get(user.clientId);
+    const frame = {
+      t: 'joined',
+      space: this.#view(space),
+      you: { uid: user.uid, role: member.role },
+      members: this.#membersOf(space),
+      history: space.history.map((m) => {
+        const seen = space.seen.get(m.id);
+        return seen ? { ...m, seenBy: [...seen.values()].slice(0, 20) } : m;
+      }),
+      pinned: space.pinned,
+    };
+    if (RANK[member.role] >= RANK.moderator) {
+      frame.pending = [...space.pending.values()].map(({ uid, name }) => ({ uid, name }));
+    }
+    return frame;
+  }
+
+  #listing() {
+    return [...this.spaces.values()]
+      .filter((s) => s.rules.listed)
+      .map((s) => ({
+        code: s.code,
+        name: s.name,
+        description: s.description,
+        join: s.rules.join,
+        post: s.rules.post,
+        members: s.members.size,
+        online: this.#membersOf(s).filter((m) => m.online).length,
+      }))
+      .sort((a, b) => b.online - a.online || a.name.localeCompare(b.name));
+  }
+
+  #broadcastListing() {
+    const frame = { t: 'spaces', spaces: this.#listing() };
+    for (const conn of this.sessions.keys()) this.#try(conn, frame);
+  }
+
+  #broadcast(space, frame, except = null) {
+    for (const clientId of space.members.keys()) {
+      const conn = this.users.get(clientId)?.conn;
+      if (conn && conn !== except) this.#try(conn, frame);
+    }
+  }
+
+  #toMods(space, frame) {
+    for (const [clientId, m] of space.members) {
+      if (RANK[m.role] >= RANK.moderator) this.#try(this.users.get(clientId)?.conn, frame);
+    }
+  }
+
+  #presence(space) {
+    this.#broadcast(space, { t: 'members', space: space.code, members: this.#membersOf(space) });
+  }
+
+  #presenceFor(user) {
+    for (const code of this.#codesOf(user)) {
+      const space = this.spaces.get(code);
+      if (space) this.#presence(space);
+    }
+  }
+
+  // Sliding window per user and key. Returns ms to wait (0 = allowed) and records the attempt.
+  #bucket(user, key, max, perMs) {
+    const t = this.now();
+    const stamps = (user.stamps.get(key) ?? []).filter((s) => t - s < perMs);
+    user.stamps.set(key, stamps);
+    if (stamps.length >= max) return perMs - (t - stamps[0]);
+    stamps.push(t);
     return 0;
   }
 
-  #broadcast(frame, except = null) {
-    for (const conn of this.sessions.keys()) {
-      if (conn === except) continue;
-      try {
-        conn.send(frame);
-      } catch {
-        /* a dead socket is cleaned up by its close event */
-      }
-    }
+  #newUid() {
+    let uid;
+    do uid = randomBytes(4).toString('hex');
+    while (this.byUid.has(uid));
+    return uid;
   }
 
-  #broadcastPresence() {
-    this.#broadcast({ t: 'presence', users: this.users() });
+  #newCode() {
+    let code;
+    do {
+      code = '';
+      for (let i = 0; i < 6; i++) code += CODE_ALPHABET[randomInt(CODE_ALPHABET.length)];
+    } while (this.spaces.has(code));
+    return code;
   }
 
-  #error(conn, code, extra = {}) {
+  #try(conn, frame) {
     try {
-      conn.send({ t: 'error', code, ...extra });
+      conn?.send(frame);
     } catch {
-      /* ignore */
+      /* a dead socket is cleaned up by its close event */
     }
+  }
+
+  #err(conn, code, extra = {}) {
+    this.#try(conn, { t: 'error', code, ...extra });
   }
 }
