@@ -1,0 +1,16 @@
+{
+  "presets": [
+    { "id": "vox-loud", "label": "Vocals too loud", "tone": "down" },
+    { "id": "vox-low", "label": "Vocals too low", "tone": "up" },
+    { "id": "more-bass", "label": "More bass", "tone": "up" },
+    { "id": "less-bass", "label": "Less bass", "tone": "down" },
+    { "id": "more-treble", "label": "More treble", "tone": "up" },
+    { "id": "less-treble", "label": "Less treble", "tone": "down" },
+    { "id": "feedback", "label": "Feedback!", "tone": "alert" },
+    { "id": "mute-mic", "label": "Mute the open mic", "tone": "alert" },
+    { "id": "mic-dead", "label": "Mic not working", "tone": "alert" },
+    { "id": "mon-loud", "label": "Stage monitor too loud", "tone": "down" },
+    { "id": "mon-low", "label": "Can't hear myself", "tone": "up" },
+    { "id": "all-good", "label": "Sounds good", "tone": "ok" }
+  ]
+}
