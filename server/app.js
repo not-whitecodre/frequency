@@ -2,18 +2,42 @@ import { createServer } from 'node:http';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import express from 'express';
+import QRCode from 'qrcode';
 import { WebSocketServer } from 'ws';
 import { Hub } from './hub.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 // Builds (but does not start) the HTTP + WebSocket server.
-export function createApp({ heartbeatMs = 15000, hubOptions = {} } = {}) {
+// `urls` returns the addresses people can join on (first = best guess).
+export function createApp({ heartbeatMs = 15000, hubOptions = {}, urls = () => [] } = {}) {
   const hub = new Hub(hubOptions);
   const app = express();
   app.disable('x-powered-by');
+  app.use((_req, res, next) => {
+    res.set('X-Content-Type-Options', 'nosniff');
+    res.set('Referrer-Policy', 'no-referrer');
+    next();
+  });
+
   app.get('/healthz', (_req, res) => res.json({ ok: true, spaces: hub.spaces.size, users: hub.sessions.size }));
-  app.use(express.static(path.join(root, 'public'), { maxAge: 0 }));
+  app.get('/api/info', (_req, res) => {
+    const list = urls();
+    res.json({ url: list[0] ?? null, urls: list });
+  });
+
+  // QR for the join address. Only ever encodes our own address, never user input.
+  const qrCache = new Map();
+  app.get('/qr.svg', async (_req, res) => {
+    const url = urls()[0];
+    if (!url) return res.status(404).end();
+    if (!qrCache.has(url)) {
+      qrCache.set(url, await QRCode.toString(url, { type: 'svg', margin: 1, errorCorrectionLevel: 'M', color: { dark: '#0e0c14', light: '#ffffff' } }));
+    }
+    res.type('image/svg+xml').set('Cache-Control', 'no-cache').send(qrCache.get(url));
+  });
+
+  app.use(express.static(path.join(root, 'public'), { maxAge: 0, extensions: ['html'] }));
 
   const server = createServer(app);
   // Frames are tiny (a message is a few hundred bytes). Oversized frames are rejected by ws.

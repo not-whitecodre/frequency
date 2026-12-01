@@ -1,0 +1,1281 @@
+import {
+  h, icon, orb, avatar, hue, clock, dayLabel, plural, newId,
+  toast, sheet, closeSheet, confirmSheet, copyText,
+} from './dom.js';
+import { Net } from './net.js';
+
+// ============================================================================
+// State
+// ============================================================================
+
+const RANK = { member: 0, moderator: 1, owner: 2 };
+const HISTORY_CAP = 300;
+
+const store = {
+  get(k) {
+    try {
+      return localStorage.getItem(`fq.${k}`);
+    } catch {
+      return null;
+    }
+  },
+  set(k, v) {
+    try {
+      localStorage.setItem(`fq.${k}`, v);
+    } catch {
+      /* private mode: keep going without persistence */
+    }
+  },
+};
+
+function loadJSON(key, fallback) {
+  try {
+    return JSON.parse(store.get(key)) ?? fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+const S = {
+  clientId: store.get('clientId') || newId(),
+  name: store.get('name') || '',
+  me: null,
+  conn: 'connecting', // connecting | online | offline
+  listing: [],
+  spaces: new Map(), // code -> { info, you, members, history, pinned, pending }
+  waiting: new Map(loadJSON('waiting', [])), // code -> space name (awaiting approval)
+  unread: new Map(),
+  outbox: new Map(), // id -> { id, space, text, at, state: sending|waiting|failed, reason }
+  lastPost: new Map(), // code -> local ms of my last post (for slow mode)
+  seenSent: new Set(),
+  drafts: new Map(),
+  intent: null, // a code (or 'create') we are waiting to land in
+  saving: null,
+  info: null,
+};
+store.set('clientId', S.clientId);
+
+const saveWaiting = () => store.set('waiting', JSON.stringify([...S.waiting]));
+
+const ERR = {
+  bad_pin: "That PIN isn't right.",
+  banned: "You can't join this space.",
+  space_full: 'This space is full.',
+  no_space: 'No space with that code. Check the letters and try again.',
+  too_many_spaces: 'This network already has as many spaces as it can hold.',
+  too_many_owned: 'You already run 5 spaces. Close one to start another.',
+  too_many_pending: 'Too many people are waiting to join. Try again soon.',
+  read_only: 'Only moderators can post here.',
+  muted: "You're muted in this space for now.",
+  slow_mode: 'Slow mode is on. Give it a moment.',
+  rate_limited: "You're sending very fast. Slow down a little.",
+  not_member: "You're not in that space any more.",
+  forbidden: "You don't have permission to do that.",
+  pin_required: 'Add a PIN of at least 3 characters.',
+  bad_rules: "Some of those settings aren't valid.",
+  too_many_quick: 'You can have up to 12 quick replies.',
+  bad_name: 'That name is too short.',
+  empty: 'Write something first.',
+  unknown_message: 'That message is gone.',
+  no_member: "That person isn't in the space any more.",
+  no_request: 'That request was already handled.',
+  bad_duration: "That mute length isn't allowed.",
+};
+
+const clean = (s, max) => String(s ?? '').replace(/\s+/g, ' ').trim().slice(0, max);
+const isMod = (sp) => RANK[sp.you.role] >= RANK.moderator;
+const isOwner = (sp) => sp.you.role === 'owner';
+const onlineCount = (sp) => sp.members.filter((m) => m.online).length;
+
+function fmtDuration(ms) {
+  if (ms < 60000) return `${Math.round(ms / 1000)} s`;
+  return `${Math.round(ms / 60000)} min`;
+}
+
+// ============================================================================
+// Network
+// ============================================================================
+
+const net = new Net({
+  onOpen: () => net.send({ t: 'hello', clientId: S.clientId, name: S.name }),
+  onStatus: (status) => {
+    S.conn = status;
+    schedule();
+  },
+  onFrame,
+});
+
+function onFrame(f) {
+  const sp = f.space && typeof f.space === 'string' ? S.spaces.get(f.space) : null;
+
+  switch (f.t) {
+    case 'ready': {
+      S.me = f.you;
+      S.conn = 'online';
+      S.listing = f.spaces;
+      const mine = new Set(f.mine ?? []);
+      for (const code of [...S.spaces.keys()]) if (!mine.has(code)) S.spaces.delete(code);
+      // The server already queued 'joined' for each of our spaces; once they land,
+      // confirm pending requests and resend anything that never got an ack.
+      setTimeout(() => {
+        for (const code of S.waiting.keys()) net.send({ t: 'space.join', space: code });
+        for (const m of S.outbox.values()) {
+          if (m.state === 'sending') net.send({ t: 'msg.send', space: m.space, id: m.id, text: m.text });
+        }
+      }, 0);
+      break;
+    }
+
+    case 'spaces':
+      S.listing = f.spaces;
+      break;
+
+    case 'joined': {
+      const code = f.space.code;
+      const wasWaiting = S.waiting.has(code);
+      S.spaces.set(code, {
+        info: f.space,
+        you: { ...f.you, muted: Boolean(f.members.find((m) => m.uid === f.you.uid)?.muted) },
+        members: f.members,
+        history: f.history,
+        pinned: f.pinned,
+        pending: f.pending ?? [],
+      });
+      for (const m of f.history) S.outbox.delete(m.id); // acked while we were away
+      if (wasWaiting) {
+        S.waiting.delete(code);
+        saveWaiting();
+        if (current.code !== code) toast(`You're in ${f.space.name}.`);
+      }
+      if (S.intent === code || S.intent === 'create') {
+        S.intent = null;
+        go(`/s/${code}`);
+      }
+      break;
+    }
+
+    case 'join.pending':
+      S.waiting.set(f.space, f.name);
+      saveWaiting();
+      if (S.intent === f.space) {
+        S.intent = null;
+        go(`/s/${f.space}`);
+      }
+      break;
+
+    case 'join.request':
+      if (sp && !sp.pending.some((p) => p.uid === f.uid)) {
+        sp.pending.push({ uid: f.uid, name: f.name });
+        toast(`${f.name} wants to join ${sp.info.name}.`);
+        buzz();
+      }
+      break;
+
+    case 'join.resolved':
+      if (sp) sp.pending = sp.pending.filter((p) => p.uid !== f.uid);
+      break;
+
+    case 'left': {
+      const name = sp?.info.name ?? S.waiting.get(f.space) ?? 'the space';
+      if (f.denied) toast(`Your request to join ${name} was declined.`);
+      dropSpace(f.space);
+      break;
+    }
+
+    case 'kicked': {
+      const name = sp?.info.name ?? 'a space';
+      toast(f.banned ? `You were removed from ${name} and can't rejoin.` : `You were removed from ${name}.`, 'bad');
+      dropSpace(f.space);
+      break;
+    }
+
+    case 'closed': {
+      const name = sp?.info.name ?? S.waiting.get(f.space) ?? 'A space';
+      toast(`${name} was closed.`);
+      dropSpace(f.space);
+      break;
+    }
+
+    case 'members':
+      if (sp) {
+        sp.members = f.members;
+        const meRow = f.members.find((m) => m.uid === S.me?.uid);
+        if (meRow) sp.you = { ...sp.you, role: meRow.role, muted: meRow.muted };
+      }
+      break;
+
+    case 'msg': {
+      const target = S.spaces.get(f.msg.space);
+      if (!target || target.history.some((m) => m.id === f.msg.id)) break;
+      insertMessage(target, f.msg);
+      const viewing = current.view === 'chat' && current.code === f.msg.space && document.visibilityState === 'visible';
+      if (!viewing) {
+        S.unread.set(f.msg.space, (S.unread.get(f.msg.space) ?? 0) + 1);
+        buzz();
+      }
+      break;
+    }
+
+    case 'ack': {
+      const out = S.outbox.get(f.id);
+      const target = S.spaces.get(f.space);
+      if (!out) break;
+      S.outbox.delete(f.id);
+      if (target && !target.history.some((m) => m.id === f.id)) {
+        const text = clean(out.text, target.info.rules.maxLen);
+        insertMessage(target, {
+          id: f.id,
+          space: f.space,
+          from: { uid: S.me.uid, name: S.name, role: target.you.role },
+          text,
+          quick: target.info.rules.quick.includes(text),
+          ts: f.ts,
+        });
+      }
+      break;
+    }
+
+    case 'receipts':
+      if (sp) {
+        for (const item of f.items) {
+          const msg = sp.history.find((m) => m.id === item.id);
+          if (msg) {
+            msg.seenBy = item.seenBy;
+            msg.seenCount = item.count;
+          }
+        }
+      }
+      break;
+
+    case 'pinned':
+      if (sp) sp.pinned = f.id;
+      break;
+
+    case 'removed':
+      if (sp) {
+        sp.history = sp.history.filter((m) => m.id !== f.id);
+        if (sp.pinned === f.id) sp.pinned = null;
+      }
+      break;
+
+    case 'rules':
+      if (sp) {
+        sp.info = { ...sp.info, name: f.name, description: f.description, rules: f.rules };
+        if (S.saving === f.space) {
+          S.saving = null;
+          toast('Rules saved.');
+          go(`/s/${f.space}`);
+        }
+      }
+      break;
+
+    case 'error':
+      onError(f);
+      break;
+  }
+  schedule();
+}
+
+function onError(f) {
+  const out = f.id && S.outbox.get(f.id);
+  if (out) {
+    if ((f.code === 'slow_mode' || f.code === 'rate_limited') && f.retryAfterMs) {
+      out.state = 'waiting';
+      setTimeout(() => {
+        if (!S.outbox.has(out.id)) return;
+        out.state = 'sending';
+        net.send({ t: 'msg.send', space: out.space, id: out.id, text: out.text });
+        schedule();
+      }, f.retryAfterMs + 60);
+    } else {
+      out.state = 'failed';
+      out.reason = ERR[f.code] ?? 'It could not be sent.';
+      if (f.code === 'muted' || f.code === 'read_only') toast(ERR[f.code], 'bad');
+    }
+    return;
+  }
+  if (f.code === 'not_ready') return;
+  if (f.code === 'bad_pin' && f.space) {
+    S.intent = null;
+    const listed = S.listing.find((s) => s.code === f.space);
+    return pinSheet(f.space, listed?.name, true);
+  }
+  if (f.ref === 'space.join' || f.ref === 'space.create' || ['banned', 'space_full'].includes(f.code)) S.intent = null;
+  if (S.saving && f.ref === 'space.update') S.saving = null;
+  toast(ERR[f.code] ?? 'Something went wrong. Try again.', 'bad');
+}
+
+function insertMessage(sp, msg) {
+  const list = sp.history;
+  list.push(msg);
+  if (list.length > 1 && list[list.length - 2].ts > msg.ts) list.sort((a, b) => a.ts - b.ts);
+  if (list.length > HISTORY_CAP) list.splice(0, list.length - HISTORY_CAP);
+}
+
+function dropSpace(code) {
+  S.spaces.delete(code);
+  S.waiting.delete(code);
+  S.unread.delete(code);
+  saveWaiting();
+  for (const [id, m] of S.outbox) if (m.space === code) S.outbox.delete(id);
+  if (current.code === code) go('/');
+}
+
+function buzz() {
+  try {
+    navigator.vibrate?.(35);
+  } catch {
+    /* not supported */
+  }
+}
+
+// ---- actions ---------------------------------------------------------------
+
+function requireOnline() {
+  if (S.conn === 'online') return true;
+  toast("You're not connected right now. Trying again…", 'bad');
+  net.check();
+  return false;
+}
+
+function joinSpace(code, pin) {
+  if (!requireOnline()) return;
+  if (S.spaces.has(code)) return go(`/s/${code}`);
+  S.intent = code;
+  net.send({ t: 'space.join', space: code, ...(pin ? { pin } : {}) });
+}
+
+function sendText(code, raw) {
+  const sp = S.spaces.get(code);
+  const text = clean(raw, sp?.info.rules.maxLen ?? 1000);
+  if (!sp || !text) return;
+  const id = newId();
+  S.outbox.set(id, { id, space: code, text, at: Date.now(), state: 'sending' });
+  S.lastPost.set(code, Date.now());
+  net.send({ t: 'msg.send', space: code, id, text });
+  schedule();
+}
+
+function slowWait(sp, code) {
+  const slow = sp.info.rules.slowMs;
+  if (!slow || isMod(sp)) return 0;
+  return Math.max(0, (S.lastPost.get(code) ?? 0) + slow - Date.now());
+}
+
+// ============================================================================
+// Routing and rendering
+// ============================================================================
+
+const app = document.getElementById('app');
+let current = { view: null, code: null };
+let mounted = null;
+let queued = false;
+
+function go(path) {
+  if (location.hash !== `#${path}`) location.hash = path;
+  else schedule();
+}
+
+function route() {
+  const parts = location.hash.replace(/^#\/?/, '').split('/').filter(Boolean);
+  if (parts[0] === 'help') return { view: 'help' };
+  if (!S.name) return { view: 'welcome' };
+  if (parts[0] === 's' && parts[1]) {
+    const code = parts[1].toUpperCase().slice(0, 12);
+    const sp = S.spaces.get(code);
+    if (!sp) return { view: 'chat', code, state: S.waiting.has(code) ? 'wait' : 'out' };
+    if (parts[2] === 'people') return { view: 'people', code };
+    if (parts[2] === 'rules' && isOwner(sp)) return { view: 'rules', code };
+    return { view: 'chat', code, state: 'in' };
+  }
+  return { view: 'home' };
+}
+
+function schedule() {
+  if (queued) return;
+  queued = true;
+  requestAnimationFrame(() => {
+    queued = false;
+    render();
+  });
+}
+
+function render() {
+  renderConn();
+  updateTitle();
+  const r = route();
+  const key = [r.view, r.code, r.state].filter(Boolean).join(':');
+  current = r;
+  if (!mounted || mounted.key !== key) {
+    const view = VIEWS[r.view](r);
+    mounted = { key, ...view };
+    app.replaceChildren(view.el);
+    window.scrollTo(0, 0);
+  }
+  mounted.update?.();
+}
+
+function renderConn() {
+  const bar = document.getElementById('conn');
+  if (!S.name || S.conn === 'online') {
+    bar.hidden = true;
+    return;
+  }
+  bar.hidden = false;
+  bar.className = `conn ${S.conn}`;
+  bar.replaceChildren(
+    h('span', { class: 'spin', 'aria-hidden': 'true' }),
+    S.conn === 'connecting' ? 'Connecting to the host…' : "Can't reach the host. Retrying…",
+    h('a', { href: '#/help' }, 'Help'),
+  );
+}
+
+function updateTitle() {
+  const n = [...S.unread.values()].reduce((a, b) => a + b, 0);
+  document.title = n ? `(${n}) Frequency` : 'Frequency';
+}
+
+window.addEventListener('hashchange', () => {
+  closeSheet();
+  schedule();
+});
+document.addEventListener('visibilitychange', schedule);
+setInterval(() => mounted?.tick?.(), 500);
+
+// ============================================================================
+// Shared building blocks
+// ============================================================================
+
+function seg(label, options, value, onChange) {
+  const el = h('div', { class: 'seg', role: 'radiogroup', 'aria-label': label });
+  const paint = (v) => {
+    for (const b of el.children) b.setAttribute('aria-checked', String(b.dataset.v === v));
+  };
+  for (const [v, text] of options) {
+    el.append(h('button', {
+      type: 'button',
+      role: 'radio',
+      'data-v': v,
+      onclick: () => {
+        paint(v);
+        onChange(v);
+      },
+    }, text));
+  }
+  paint(value);
+  return el;
+}
+
+function toggleRow(label, hint, checked, onChange) {
+  const btn = h('button', { class: 'tog', type: 'button', role: 'switch', 'aria-checked': String(checked), 'aria-label': label });
+  btn.addEventListener('click', () => {
+    const next = btn.getAttribute('aria-checked') !== 'true';
+    btn.setAttribute('aria-checked', String(next));
+    onChange(next);
+  });
+  return h('div', { class: 'set row' }, h('div', {}, h('div', { class: 'l' }, label), hint && h('div', { class: 'hint' }, hint)), btn);
+}
+
+function menuItem(name, label, onClick, cls = '') {
+  return h('button', { class: `menu-item ${cls}`.trim(), type: 'button', onclick: onClick }, icon(name), h('span', {}, label));
+}
+
+function joinTag(s) {
+  if (s.post === 'mods') return h('span', { class: 'tag' }, icon('horn'), 'Announcements');
+  if (s.join === 'pin') return h('span', { class: 'tag' }, icon('lock'), 'PIN');
+  if (s.join === 'approval') return h('span', { class: 'tag' }, icon('ask'), 'Ask to join');
+  return h('span', { class: 'tag' }, icon('open'), 'Open');
+}
+
+// ============================================================================
+// Sheets
+// ============================================================================
+
+function openProfile() {
+  sheet('Your name', (close) => {
+    const input = h('input', { class: 'field', id: 'rename', maxlength: 24, value: S.name, autocomplete: 'nickname', autofocus: true, enterkeyhint: 'done' });
+    return h('form', {
+      class: 'sheet-body',
+      onsubmit: (e) => {
+        e.preventDefault();
+        const name = clean(input.value, 24);
+        if (!name) return toast('Your name can’t be empty.', 'bad');
+        S.name = name;
+        store.set('name', name);
+        net.send({ t: 'hello', clientId: S.clientId, name });
+        close();
+        toast('Name updated.');
+      },
+    },
+    h('h3', { class: 'sheet-title' }, 'Your name'),
+    h('p', { class: 'sheet-text' }, 'This is how you appear in every space.'),
+    h('label', { class: 'sr', for: 'rename' }, 'Name'),
+    input,
+    h('div', { class: 'sheet-actions' }, h('button', { class: 'btn ghost', type: 'button', onclick: close }, 'Cancel'), h('button', { class: 'btn zap', type: 'submit' }, 'Save')));
+  });
+}
+
+function openCreate() {
+  if (!requireOnline()) return;
+  const draft = { join: 'open', listed: true };
+  sheet('New space', (close) => {
+    const name = h('input', { class: 'field', id: 'sp-name', maxlength: 40, placeholder: 'For example: Study group', autofocus: true, autocomplete: 'off' });
+    const desc = h('input', { class: 'field', id: 'sp-desc', maxlength: 120, placeholder: 'What is it for? (optional)', autocomplete: 'off' });
+    const pin = h('input', { class: 'field mono-field', id: 'sp-pin', maxlength: 16, placeholder: 'At least 3 characters', autocomplete: 'off', inputmode: 'text' });
+    const pinRow = h('div', { class: 'field-row', hidden: true }, h('label', { for: 'sp-pin', class: 'label-sm' }, 'PIN'), pin);
+    return h('form', {
+      class: 'sheet-body',
+      onsubmit: (e) => {
+        e.preventDefault();
+        const n = clean(name.value, 40);
+        if (n.length < 2) {
+          name.focus();
+          return toast('Give the space a name (2 characters or more).', 'bad');
+        }
+        if (draft.join === 'pin' && clean(pin.value, 16).length < 3) {
+          pin.focus();
+          return toast(ERR.pin_required, 'bad');
+        }
+        S.intent = 'create';
+        net.send({
+          t: 'space.create',
+          name: n,
+          description: clean(desc.value, 120),
+          rules: { join: draft.join, listed: draft.listed },
+          ...(draft.join === 'pin' ? { pin: clean(pin.value, 16) } : {}),
+        });
+        close();
+      },
+    },
+    h('h3', { class: 'sheet-title' }, 'Start a space'),
+    h('p', { class: 'sheet-text' }, 'You’ll be its owner. You can change everything later in its rules.'),
+    h('div', { class: 'field-row' }, h('label', { for: 'sp-name', class: 'label-sm' }, 'Name'), name),
+    h('div', { class: 'field-row' }, h('label', { for: 'sp-desc', class: 'label-sm' }, 'Description'), desc),
+    h('div', { class: 'field-row' }, h('span', { class: 'label-sm' }, 'Who can get in'),
+      seg('Who can get in', [['open', 'Anyone'], ['pin', 'With PIN'], ['approval', 'I approve']], 'open', (v) => {
+        draft.join = v;
+        pinRow.hidden = v !== 'pin';
+        if (v === 'pin') pin.focus();
+      })),
+    pinRow,
+    toggleRow('Show on the nearby list', 'Off means people need the code to find it.', true, (v) => (draft.listed = v)),
+    h('div', { class: 'sheet-actions' }, h('button', { class: 'btn ghost', type: 'button', onclick: close }, 'Cancel'), h('button', { class: 'btn zap', type: 'submit' }, 'Create space')));
+  });
+}
+
+function pinSheet(code, name, retry = false) {
+  sheet('Enter PIN', (close) => {
+    const pin = h('input', { class: 'field mono-field', id: 'join-pin', maxlength: 16, autofocus: true, autocomplete: 'off', enterkeyhint: 'go' });
+    return h('form', {
+      class: 'sheet-body',
+      onsubmit: (e) => {
+        e.preventDefault();
+        const value = clean(pin.value, 16);
+        if (!value) return pin.focus();
+        close();
+        joinSpace(code, value);
+      },
+    },
+    h('h3', { class: 'sheet-title' }, name ? `Join ${name}` : `Join ${code}`),
+    h('p', { class: `sheet-text${retry ? ' bad-text' : ''}` }, retry ? "That PIN didn't work. Check with whoever runs the space." : 'This space needs a PIN. Ask whoever runs it.'),
+    h('label', { class: 'sr', for: 'join-pin' }, 'PIN'),
+    pin,
+    h('div', { class: 'sheet-actions' }, h('button', { class: 'btn ghost', type: 'button', onclick: close }, 'Cancel'), h('button', { class: 'btn zap', type: 'submit' }, 'Join')));
+  });
+}
+
+async function openInvite(sp) {
+  if (!S.info) {
+    try {
+      S.info = await (await fetch('/api/info')).json();
+    } catch {
+      S.info = null;
+    }
+  }
+  const url = S.info?.url ?? location.origin;
+  sheet('Invite people', (close) =>
+    h('div', { class: 'sheet-body invite' },
+      h('h3', { class: 'sheet-title' }, 'Invite people'),
+      h('p', { class: 'sheet-text' }, 'They need to be on the same Wi-Fi as you. Then they scan this or open the link.'),
+      S.info?.url && h('img', { class: 'qr', src: '/qr.svg', alt: `QR code for ${url}`, width: 216, height: 216 }),
+      h('div', { class: 'url' }, url),
+      sp && h('div', { class: 'invite-code' },
+        h('span', {}, 'Space code'),
+        h('b', {}, sp.info.code),
+        sp.info.rules.join === 'pin' && h('small', {}, 'They will also need the PIN.'),
+        sp.info.rules.join === 'approval' && h('small', {}, 'You will need to approve them.')),
+      h('div', { class: 'sheet-actions' },
+        h('button', {
+          class: 'btn ghost',
+          type: 'button',
+          onclick: async () => toast((await copyText(sp ? `${url}/#/s/${sp.info.code}` : url)) ? 'Link copied.' : "Couldn't copy on this device."),
+        }, icon('copy'), 'Copy link'),
+        h('button', { class: 'btn zap', type: 'button', onclick: close }, 'Done'))));
+}
+
+function messageSheet(sp, m) {
+  const code = sp.info.code;
+  const mod = isMod(sp);
+  const pinned = sp.pinned === m.id;
+  sheet('Message options', (close) =>
+    h('div', { class: 'sheet-body' },
+      h('div', { class: 'quote' }, h('div', { class: 'quote-head' }, h('b', {}, m.from.name), h('span', {}, clock(m.ts))), h('p', {}, m.text)),
+      m.seenBy?.length > 0 && h('p', { class: 'sheet-note' }, `Seen by ${m.seenBy.join(', ')}${m.seenCount > m.seenBy.length ? ` and ${m.seenCount - m.seenBy.length} more` : ''}.`),
+      h('div', { class: 'menu' },
+        menuItem('copy', 'Copy text', async () => {
+          close();
+          toast((await copyText(m.text)) ? 'Copied.' : "Couldn't copy on this device.");
+        }),
+        mod && menuItem('pin', pinned ? 'Unpin' : 'Pin to the top', () => {
+          close();
+          net.send({ t: 'mod.pin', space: code, id: pinned ? null : m.id });
+        }),
+        mod && menuItem('trash', 'Remove for everyone', () => {
+          close();
+          confirmSheet({
+            title: 'Remove this message?',
+            body: 'It disappears for everyone in the space.',
+            action: 'Remove',
+            danger: true,
+            onConfirm: () => net.send({ t: 'mod.remove', space: code, id: m.id }),
+          });
+        }, 'danger'))));
+}
+
+function outboxSheet(out) {
+  sheet('Message not sent', (close) =>
+    h('div', { class: 'sheet-body' },
+      h('h3', { class: 'sheet-title' }, 'Not sent'),
+      h('p', { class: 'sheet-text' }, out.reason ?? 'It could not be sent.'),
+      h('div', { class: 'menu' },
+        menuItem('retry', 'Try again', () => {
+          close();
+          out.state = 'sending';
+          out.reason = null;
+          net.send({ t: 'msg.send', space: out.space, id: out.id, text: out.text });
+          schedule();
+        }),
+        menuItem('trash', 'Delete it', () => {
+          close();
+          S.outbox.delete(out.id);
+          schedule();
+        }, 'danger'))));
+}
+
+function memberSheet(sp, m) {
+  const code = sp.info.code;
+  const send = (frame, done) => {
+    net.send({ space: code, uid: m.uid, ...frame });
+    closeSheet();
+    if (done) toast(done);
+  };
+  sheet(m.name, () =>
+    h('div', { class: 'sheet-body' },
+      h('div', { class: 'person-head' }, avatar(m.name, m.uid, 'av lg'), h('div', {}, h('h3', { class: 'sheet-title' }, m.name), h('p', { class: 'sheet-text' }, `${roleName(m.role)} · ${m.online ? 'Here now' : 'Away'}${m.muted ? ' · Muted' : ''}`))),
+      h('div', { class: 'menu' },
+        isOwner(sp) && (m.role === 'moderator'
+          ? menuItem('shield', 'Make a regular member', () => send({ t: 'mod.role', role: 'member' }, `${m.name} is now a member.`))
+          : menuItem('shield', 'Make a moderator', () => send({ t: 'mod.role', role: 'moderator' }, `${m.name} is now a moderator.`))),
+        m.muted
+          ? menuItem('mute', 'Unmute', () => send({ t: 'mod.mute', ms: 0 }, `${m.name} can post again.`))
+          : [
+            menuItem('mute', 'Mute for 10 minutes', () => send({ t: 'mod.mute', ms: 600000 }, `${m.name} is muted for 10 minutes.`)),
+            menuItem('mute', 'Mute for 1 hour', () => send({ t: 'mod.mute', ms: 3600000 }, `${m.name} is muted for an hour.`)),
+          ],
+        menuItem('exit', 'Remove from space', () => confirmSheet({
+          title: `Remove ${m.name}?`,
+          body: 'They can join again if the space lets them.',
+          action: 'Remove',
+          danger: true,
+          onConfirm: () => send({ t: 'mod.kick' }),
+        }), 'danger'),
+        menuItem('ban', 'Remove and ban', () => confirmSheet({
+          title: `Ban ${m.name}?`,
+          body: 'They are removed and can’t come back to this space.',
+          action: 'Ban',
+          danger: true,
+          onConfirm: () => send({ t: 'mod.kick', ban: true }),
+        }), 'danger'))));
+}
+
+const roleName = (role) => ({ owner: 'Owner', moderator: 'Moderator', member: 'Member' })[role] ?? 'Member';
+
+// ============================================================================
+// Views
+// ============================================================================
+
+function welcomeView() {
+  const input = h('input', { class: 'field big', id: 'name', maxlength: 24, autocomplete: 'nickname', placeholder: 'Your name', value: S.name, autofocus: true, enterkeyhint: 'go' });
+  const el = h('main', { class: 'screen welcome' },
+    h('div', { class: 'welcome-mark' }, h('span', { class: 'brand-orb', 'aria-hidden': 'true' })),
+    h('h1', {}, 'Frequency'),
+    h('p', { class: 'lede' }, 'Chat with everyone on the same Wi-Fi. No internet, no sign-up, nothing to install.'),
+    h('form', {
+      class: 'welcome-form',
+      onsubmit: (e) => {
+        e.preventDefault();
+        const name = clean(input.value, 24);
+        if (!name) {
+          input.focus();
+          return toast('Add a name so people know who’s talking.', 'bad');
+        }
+        S.name = name;
+        store.set('name', name);
+        net.connect();
+        if (net.ws?.readyState === 1) net.send({ t: 'hello', clientId: S.clientId, name });
+        schedule();
+      },
+    },
+    h('label', { for: 'name', class: 'label-sm' }, 'What should people call you?'),
+    input,
+    h('button', { class: 'btn zap wide', type: 'submit' }, 'Continue')),
+    h('a', { href: '#/help', class: 'link center' }, icon('help'), 'Can’t connect?'));
+  return { el };
+}
+
+function homeView() {
+  const status = h('span');
+  const meBtn = h('button', { class: 'me', type: 'button', onclick: openProfile });
+  const sub = h('p');
+  const rail = h('div', { class: 'rail' });
+  const list = h('div', { class: 'cards' });
+  const listLabel = h('span');
+
+  const codeInput = h('input', { class: 'code-input', id: 'code', maxlength: 6, placeholder: 'ABC123', autocapitalize: 'characters', autocomplete: 'off', spellcheck: 'false', enterkeyhint: 'go' });
+  codeInput.addEventListener('input', () => {
+    const v = codeInput.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6);
+    if (v !== codeInput.value) codeInput.value = v;
+  });
+
+  const el = h('main', { class: 'screen home' },
+    h('div', { class: 'top' }, status, meBtn),
+    h('div', { class: 'hello' }, h('h1', {}, 'What’s on', h('br'), 'nearby'), sub),
+    h('div', { class: 'label' }, h('span', {}, 'Your spaces')),
+    rail,
+    h('form', {
+      class: 'codepill',
+      onsubmit: (e) => {
+        e.preventDefault();
+        if (codeInput.value.length < 6) {
+          codeInput.focus();
+          return toast('Space codes have 6 characters.', 'bad');
+        }
+        joinSpace(codeInput.value);
+        codeInput.value = '';
+        codeInput.blur();
+      },
+    },
+    h('label', { class: 't', for: 'code' }, h('b', {}, 'Got a code?'), 'Join a private space'),
+    codeInput,
+    h('button', { class: 'btn zap sm', type: 'submit' }, 'Join')),
+    h('div', { class: 'label' }, h('span', {}, 'Open nearby'), listLabel),
+    list,
+    h('footer', { class: 'home-foot' },
+      h('button', { class: 'link', type: 'button', onclick: () => openInvite() }, icon('qr'), 'Invite people'),
+      h('a', { class: 'link', href: '#/help' }, icon('help'), 'Can’t connect?')),
+    h('div', { class: 'fab-space' }),
+    h('button', { class: 'btn zap fab', type: 'button', onclick: openCreate }, icon('plus'), 'New space'));
+
+  function update() {
+    status.replaceChildren(h('span', { class: 'pill' }, h('span', { class: `dot ${S.conn}` }), S.conn === 'online' ? 'On local network' : 'Connecting…'));
+    meBtn.replaceChildren(S.name ? [...S.name][0].toUpperCase() : '?');
+    meBtn.setAttribute('aria-label', `Your name: ${S.name}. Change it`);
+    if (S.me) meBtn.style.setProperty('--hue', hue(S.me.uid));
+
+    const people = S.listing.reduce((n, s) => n + s.online, 0);
+    sub.replaceChildren(h('b', {}, plural(S.listing.length, 'open space')), ` · ${plural(people, 'person', 'people')} active`);
+
+    // Your spaces: most recent activity first, then any waiting for approval.
+    const mine = [...S.spaces.values()].sort((a, b) => (b.history.at(-1)?.ts ?? 0) - (a.history.at(-1)?.ts ?? 0));
+    rail.replaceChildren(
+      ...mine.map((sp) => {
+        const unread = S.unread.get(sp.info.code) ?? 0;
+        const o = orb(sp.info.code, 64, onlineCount(sp) > 1 ? 'on' : '');
+        if (unread) o.append(h('span', { class: 'badge' }, unread > 99 ? '99+' : unread));
+        return h('a', { class: 'rail-item', href: `#/s/${sp.info.code}`, 'aria-label': `${sp.info.name}${unread ? `, ${unread} unread` : ''}` }, o, h('span', { class: 'rail-name' }, sp.info.name));
+      }),
+      ...[...S.waiting].map(([code, name]) =>
+        h('a', { class: 'rail-item waiting', href: `#/s/${code}` }, orb(code, 64), h('span', { class: 'rail-name' }, name), h('span', { class: 'rail-sub' }, 'Waiting'))),
+      h('button', { class: 'rail-item', type: 'button', onclick: openCreate }, h('span', { class: 'new-orb' }, icon('plus')), h('span', { class: 'rail-name' }, 'New')),
+    );
+    if (!mine.length && !S.waiting.size) rail.prepend(h('p', { class: 'rail-empty' }, 'Spaces you join show up here.'));
+
+    listLabel.textContent = S.listing.length > 1 ? 'Most active first' : '';
+    if (!S.listing.length) {
+      list.replaceChildren(h('div', { class: 'empty' }, h('b', {}, 'No open spaces on this network yet.'), h('p', {}, 'Start one, or ask someone for a code.')));
+      return;
+    }
+    list.replaceChildren(...S.listing.map((s) => {
+      const joined = S.spaces.has(s.code);
+      return h('button', {
+        class: 'card',
+        type: 'button',
+        onclick: () => (joined ? go(`/s/${s.code}`) : s.join === 'pin' ? pinSheet(s.code, s.name) : joinSpace(s.code)),
+      },
+      orb(s.code, 52, s.online ? 'on' : ''),
+      h('span', { class: 'card-body' },
+        h('span', { class: 'card-title' }, s.name),
+        s.description && h('span', { class: 'card-desc' }, s.description),
+        h('span', { class: 'card-foot' },
+          h('span', { class: 'here' }, s.online ? h('span', { class: 'dot online' }) : null, s.online ? `${s.online} here` : plural(s.members, 'member')),
+          joinTag(s),
+          joined && h('span', { class: 'tag joined' }, icon('check'), 'Joined'))));
+    }));
+  }
+  return { el, update };
+}
+
+function chatView(r) {
+  const code = r.code;
+  if (r.state === 'wait') return waitingView(code);
+  if (r.state === 'out') return outsideView(code);
+
+  const head = h('header', { class: 'chat-head' });
+  const banners = h('div', { class: 'banners' });
+  const thread = h('div', { class: 'thread', role: 'log', 'aria-label': 'Messages' });
+  const scroller = h('div', { class: 'scroll' }, thread);
+  const bottom = h('div', { class: 'bottom' });
+  const el = h('main', { class: 'screen chat' }, head, banners, scroller, bottom);
+
+  let bottomKey = '';
+  let composer = null;
+  let first = true;
+
+  function update() {
+    const sp = S.spaces.get(code);
+    if (!sp) return;
+    S.unread.delete(code);
+    const online = onlineCount(sp);
+
+    head.replaceChildren(
+      h('a', { class: 'round', href: '#/', 'aria-label': 'Back to spaces' }, icon('back')),
+      orb(code, 42, online > 1 ? 'on' : ''),
+      h('button', { class: 't', type: 'button', onclick: () => openInvite(sp), 'aria-label': `${sp.info.name}. Invite people` },
+        h('h1', {}, sp.info.name),
+        h('span', { class: 'sub' }, h('span', { class: 'dot online' }), `${online} here · `, h('span', { class: 'mono' }, code))),
+      h('a', { class: 'round', href: `#/s/${code}/people`, 'aria-label': `People and settings${sp.pending.length ? `, ${sp.pending.length} waiting to join` : ''}` },
+        icon('users'), sp.pending.length ? h('span', { class: 'mini-badge' }, sp.pending.length) : null),
+    );
+
+    const pinnedMsg = sp.pinned && sp.history.find((m) => m.id === sp.pinned);
+    banners.replaceChildren(
+      ...(isMod(sp) && sp.pending.length
+        ? [h('a', { class: 'banner action', href: `#/s/${code}/people` }, icon('ask'), h('span', {}, `${plural(sp.pending.length, 'person', 'people')} waiting to join`), h('b', {}, 'Review'))]
+        : []),
+      ...(pinnedMsg
+        ? [h('button', {
+          class: 'banner pin',
+          type: 'button',
+          onclick: () => thread.querySelector(`[data-id="${CSS.escape(pinnedMsg.id)}"]`)?.scrollIntoView({ block: 'center', behavior: 'smooth' }),
+        }, icon('pin'), h('span', { class: 'clip' }, h('b', {}, 'Pinned'), ` · ${pinnedMsg.text}`))]
+        : []),
+    );
+
+    const nearBottom = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 120;
+    thread.replaceChildren(...renderThread(sp, code));
+    if (first || nearBottom) scroller.scrollTop = scroller.scrollHeight;
+    first = false;
+
+    const mode = !isMod(sp) && sp.info.rules.post === 'mods' ? 'read' : !isMod(sp) && sp.you.muted ? 'muted' : 'post';
+    const key = `${mode}|${sp.info.rules.slowMs}|${sp.info.rules.maxLen}|${sp.info.rules.quick.join('\u0001')}|${sp.info.name}|${sp.you.role}`;
+    if (key !== bottomKey) {
+      bottomKey = key;
+      composer = buildBottom(sp, code, mode);
+      bottom.replaceChildren(...composer.nodes);
+    }
+    composer.refresh?.();
+    markSeen(sp, code);
+  }
+
+  function tick() {
+    const sp = S.spaces.get(code);
+    if (sp && sp.info.rules.slowMs) composer?.refresh?.();
+  }
+
+  return { el, update, tick };
+}
+
+function renderThread(sp, code) {
+  const me = S.me?.uid;
+  const items = [
+    ...sp.history,
+    ...[...S.outbox.values()].filter((o) => o.space === code).map((o) => ({ id: o.id, from: { uid: me, name: S.name }, text: o.text, ts: o.at, local: o })),
+  ];
+  if (!items.length) {
+    return [h('div', { class: 'empty chat-empty' }, orb(code, 72), h('b', {}, `Welcome to ${sp.info.name}`), h('p', {}, sp.info.description || 'Say hello. Everyone here is on the same network as you.'))];
+  }
+  let lastMine = -1;
+  items.forEach((m, i) => {
+    if (m.from.uid === me) lastMine = i;
+  });
+
+  const out = [];
+  let prev = null;
+  let lastDay = '';
+  items.forEach((m, i) => {
+    const day = new Date(m.ts).toDateString();
+    if (day !== lastDay) {
+      out.push(h('div', { class: 'day' }, dayLabel(m.ts)));
+      lastDay = day;
+      prev = null;
+    }
+    const cont = prev && prev.from.uid === m.from.uid && m.ts - prev.ts < 5 * 60 * 1000;
+    const pinned = sp.pinned === m.id;
+    if (m.from.uid === me) {
+      out.push(h('div', { class: `mine${cont ? ' cont' : ''}${pinned ? ' is-pinned' : ''}`, 'data-id': m.id },
+        h('button', {
+          class: `bubble${m.local?.state === 'failed' ? ' failed' : ''}${m.local ? ' pending' : ''}`,
+          type: 'button',
+          onclick: () => (m.local ? m.local.state === 'failed' && outboxSheet(m.local) : messageSheet(sp, m)),
+        }, h('span', { class: 'tx' }, m.text), !m.local && h('span', { class: 'time' }, clock(m.ts))),
+        (m.local || i === lastMine) && mineStatus(sp, m)));
+    } else {
+      out.push(h('div', { class: `m${cont ? ' cont' : ''}${pinned ? ' is-pinned' : ''}`, 'data-id': m.id },
+        avatar(m.from.name, m.from.uid),
+        h('button', { class: 'bubble', type: 'button', onclick: () => messageSheet(sp, m) },
+          !cont && h('span', { class: 'n', style: { '--hue': hue(m.from.uid) } }, m.from.name,
+            m.from.role !== 'member' && h('span', { class: 'role' }, m.from.role === 'owner' ? 'Owner' : 'Mod')),
+          h('span', { class: 'tx' }, m.text),
+          h('span', { class: 'time' }, clock(m.ts)))));
+    }
+    prev = m;
+  });
+  return out;
+}
+
+function mineStatus(sp, m) {
+  if (m.local) {
+    const text = {
+      sending: S.conn === 'online' ? 'Sending…' : 'Will send when you reconnect',
+      waiting: 'Slow mode, sending in a moment…',
+      failed: `Not sent. ${m.local.reason ?? ''} Tap to try again.`,
+    }[m.local.state];
+    return h('span', { class: `status ${m.local.state}` }, text);
+  }
+  if (sp.info.rules.acks && m.seenBy?.length) {
+    const names = m.seenBy.slice(0, 2).join(', ');
+    const more = (m.seenCount ?? m.seenBy.length) - Math.min(2, m.seenBy.length);
+    return h('span', { class: 'status seen' }, icon('check'), `Seen by ${names}${more > 0 ? ` and ${more} more` : ''}`);
+  }
+  return h('span', { class: 'status' }, 'Sent');
+}
+
+function markSeen(sp, code) {
+  if (!sp.info.rules.acks || document.visibilityState !== 'visible' || S.conn !== 'online') return;
+  const ids = sp.history
+    .filter((m) => m.from.uid !== S.me?.uid && !S.seenSent.has(`${code}:${m.id}`))
+    .slice(-50)
+    .map((m) => m.id);
+  if (!ids.length) return;
+  for (const id of ids) S.seenSent.add(`${code}:${id}`);
+  net.send({ t: 'msg.seen', space: code, ids });
+}
+
+function buildBottom(sp, code, mode) {
+  if (mode === 'read') return { nodes: [h('div', { class: 'note-bar' }, icon('horn'), 'Only moderators can post in this space.')] };
+  if (mode === 'muted') return { nodes: [h('div', { class: 'note-bar' }, icon('mute'), 'You’re muted here for now. You can still read along.')] };
+
+  const rules = sp.info.rules;
+  const ta = h('textarea', { class: 'field', rows: 1, placeholder: `Message ${sp.info.name}`, 'aria-label': `Message ${sp.info.name}`, maxlength: rules.maxLen, enterkeyhint: 'send' });
+  ta.value = S.drafts.get(code) ?? '';
+  const sendBtn = h('button', { class: 'send', type: 'submit' });
+  const counter = h('span', { class: 'counter', 'aria-live': 'polite' });
+  const slowNote = rules.slowMs > 0 && !isMod(sp) ? h('div', { class: 'slow-note' }, `Slow mode · one message every ${fmtDuration(rules.slowMs)}`) : null;
+
+  const grow = () => {
+    ta.style.height = 'auto';
+    ta.style.height = `${Math.min(ta.scrollHeight, 132)}px`;
+  };
+  const refresh = () => {
+    const wait = slowWait(sp, code);
+    const secs = Math.ceil(wait / 1000);
+    sendBtn.disabled = !ta.value.trim() || wait > 0;
+    sendBtn.replaceChildren(wait > 0 ? h('span', { class: 'secs' }, secs) : icon('send'));
+    sendBtn.setAttribute('aria-label', wait > 0 ? `You can send in ${secs} seconds` : 'Send');
+    const left = rules.maxLen - ta.value.length;
+    counter.textContent = left <= 30 ? `${left}` : '';
+    counter.className = `counter${left <= 0 ? ' over' : ''}`;
+  };
+  const submit = () => {
+    if (slowWait(sp, code) > 0 || !ta.value.trim()) return;
+    sendText(code, ta.value);
+    ta.value = '';
+    S.drafts.delete(code);
+    grow();
+    refresh();
+  };
+  ta.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+      e.preventDefault();
+      submit();
+    }
+  });
+  ta.addEventListener('input', () => {
+    S.drafts.set(code, ta.value);
+    grow();
+    refresh();
+  });
+  requestAnimationFrame(grow);
+
+  const quick = rules.quick.length
+    ? h('div', { class: 'quick', role: 'group', 'aria-label': 'Quick replies' }, rules.quick.map((q) => h('button', {
+      type: 'button',
+      onclick: () => {
+        const wait = slowWait(sp, code);
+        if (wait > 0) return toast(`Slow mode: you can send in ${Math.ceil(wait / 1000)} s.`);
+        sendText(code, q);
+        refresh();
+      },
+    }, q)))
+    : null;
+
+  const form = h('form', {
+    class: 'composer',
+    onsubmit: (e) => {
+      e.preventDefault();
+      submit();
+    },
+  }, h('div', { class: 'field-wrap' }, ta, counter), sendBtn);
+
+  return { nodes: [slowNote, quick, form].filter(Boolean), refresh };
+}
+
+function waitingView(code) {
+  const name = S.waiting.get(code) ?? code;
+  const el = h('main', { class: 'screen center-screen' },
+    h('a', { class: 'round corner', href: '#/', 'aria-label': 'Back to spaces' }, icon('back')),
+    orb(code, 96, 'on'),
+    h('h1', {}, 'Waiting to be let in'),
+    h('p', { class: 'lede' }, `Someone who runs ${name} needs to approve you. You can leave this screen. We’ll let you know.`),
+    h('button', {
+      class: 'btn ghost',
+      type: 'button',
+      onclick: () => net.send({ t: 'space.leave', space: code }),
+    }, 'Cancel request'));
+  return { el };
+}
+
+function outsideView(code) {
+  const body = h('div', { class: 'center-body' });
+  const el = h('main', { class: 'screen center-screen' }, h('a', { class: 'round corner', href: '#/', 'aria-label': 'Back to spaces' }, icon('back')), body);
+  function update() {
+    const listed = S.listing.find((s) => s.code === code);
+    body.replaceChildren(
+      orb(code, 96),
+      h('h1', {}, listed ? listed.name : `Space ${code}`),
+      h('p', { class: 'lede' }, listed?.description || (S.conn === 'online' ? 'You’re not in this space yet.' : 'Connecting…')),
+      h('button', {
+        class: 'btn zap',
+        type: 'button',
+        onclick: () => (listed?.join === 'pin' ? pinSheet(code, listed.name) : joinSpace(code)),
+      }, 'Join this space'));
+  }
+  return { el, update };
+}
+
+function peopleView(r) {
+  const code = r.code;
+  const body = h('div', { class: 'scroll pad' });
+  const el = h('main', { class: 'screen people' },
+    h('header', { class: 'bar' }, h('a', { class: 'round', href: `#/s/${code}`, 'aria-label': 'Back to chat' }, icon('back')), h('h1', {}, 'People')),
+    body);
+
+  function update() {
+    const sp = S.spaces.get(code);
+    if (!sp) return;
+    const mod = isMod(sp);
+    const myRank = RANK[sp.you.role];
+    const sorted = (list) => [...list].sort((a, b) => Number(b.online) - Number(a.online) || a.name.localeCompare(b.name));
+    const row = (m) => {
+      const me = m.uid === S.me?.uid;
+      const canAct = !me && myRank > RANK[m.role] && mod;
+      const inner = [
+        avatar(m.name, m.uid),
+        h('span', { class: 'person' },
+          h('span', { class: 'person-name' }, m.name, me && h('span', { class: 'you' }, ' (you)')),
+          h('span', { class: 'person-sub' }, h('span', { class: `dot ${m.online ? 'online' : 'away'}` }), m.online ? 'Here now' : 'Away', m.muted && ' · Muted')),
+      ];
+      return canAct
+        ? h('button', { class: 'person-row', type: 'button', onclick: () => memberSheet(sp, m), 'aria-label': `${m.name}, options` }, ...inner, icon('sliders'))
+        : h('div', { class: 'person-row' }, ...inner);
+    };
+    const group = (title, list) => list.length > 0 && h('section', { class: 'group' }, h('h2', { class: 'label' }, h('span', {}, title), h('span', {}, String(list.length))), h('div', { class: 'list' }, sorted(list).map(row)));
+
+    body.replaceChildren(
+      h('div', { class: 'space-id' }, orb(code, 56), h('div', {}, h('h2', {}, sp.info.name), h('p', {}, `${plural(sp.members.length, 'member')} · ${onlineCount(sp)} here now`))),
+      mod && sp.pending.length > 0 && h('section', { class: 'group' },
+        h('h2', { class: 'label' }, h('span', {}, 'Waiting to join'), h('span', {}, String(sp.pending.length))),
+        h('div', { class: 'list' }, sp.pending.map((p) => h('div', { class: 'person-row' },
+          avatar(p.name, p.uid),
+          h('span', { class: 'person' }, h('span', { class: 'person-name' }, p.name)),
+          h('span', { class: 'row-actions' },
+            h('button', { class: 'btn ghost sm', type: 'button', onclick: () => net.send({ t: 'join.deny', space: code, uid: p.uid }) }, 'Decline'),
+            h('button', { class: 'btn zap sm', type: 'button', onclick: () => net.send({ t: 'join.approve', space: code, uid: p.uid }) }, 'Let in')))))),
+      group('Owner', sp.members.filter((m) => m.role === 'owner')),
+      group('Moderators', sp.members.filter((m) => m.role === 'moderator')),
+      group('Members', sp.members.filter((m) => m.role === 'member')),
+      h('div', { class: 'menu stack' },
+        menuItem('qr', 'Invite people', () => openInvite(sp)),
+        isOwner(sp) && menuItem('sliders', 'Space rules', () => go(`/s/${code}/rules`)),
+        menuItem('exit', 'Leave space', () => leaveSpace(sp), 'danger')),
+    );
+  }
+  return { el, update };
+}
+
+function leaveSpace(sp) {
+  const code = sp.info.code;
+  let body = 'You can join again later if the space allows it.';
+  if (isOwner(sp)) {
+    const rest = sp.members.filter((m) => m.uid !== S.me?.uid);
+    const heir = rest.find((m) => m.role === 'moderator') ?? rest[0];
+    body = heir ? `You own this space. ${heir.name} will become the owner.` : 'You’re the last one here, so the space will close.';
+  }
+  confirmSheet({ title: `Leave ${sp.info.name}?`, body, action: 'Leave', danger: true, onConfirm: () => net.send({ t: 'space.leave', space: code }) });
+}
+
+function rulesView(r) {
+  const code = r.code;
+  const sp = S.spaces.get(code);
+  const d = { ...sp.info.rules, quick: [...sp.info.rules.quick] };
+  const wasPin = sp.info.rules.join === 'pin';
+
+  const name = h('input', { class: 'field', id: 'r-name', maxlength: 40, value: sp.info.name, autocomplete: 'off' });
+  const desc = h('input', { class: 'field', id: 'r-desc', maxlength: 120, value: sp.info.description, placeholder: 'What is it for?', autocomplete: 'off' });
+  const pin = h('input', { class: 'field mono-field', id: 'r-pin', maxlength: 16, placeholder: wasPin ? 'Leave empty to keep the current PIN' : 'At least 3 characters', autocomplete: 'off' });
+  const pinRow = h('div', { class: 'field-row', hidden: d.join !== 'pin' }, h('label', { for: 'r-pin', class: 'label-sm' }, wasPin ? 'New PIN' : 'PIN'), pin);
+
+  const chips = h('div', { class: 'chips' });
+  const qInput = h('input', { class: 'field', id: 'r-quick', maxlength: 40, placeholder: 'Add a reply, for example: On my way', autocomplete: 'off', enterkeyhint: 'done' });
+  const qCount = h('span', { class: 'count' });
+  const paintQuick = () => {
+    qCount.textContent = `${d.quick.length} of 12`;
+    chips.replaceChildren(...d.quick.map((q, i) => h('span', { class: 'chip' }, q,
+      h('button', { type: 'button', 'aria-label': `Remove ${q}`, onclick: () => { d.quick.splice(i, 1); paintQuick(); } }, icon('x')))));
+  };
+  const addQuick = () => {
+    const q = clean(qInput.value, 40);
+    if (!q) return;
+    if (d.quick.length >= 12) return toast(ERR.too_many_quick, 'bad');
+    if (!d.quick.includes(q)) d.quick.push(q);
+    qInput.value = '';
+    paintQuick();
+    qInput.focus();
+  };
+  qInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      addQuick();
+    }
+  });
+  paintQuick();
+
+  const choice = (label, options, value, onChange) => {
+    const el = h('div', { class: 'choices', role: 'radiogroup', 'aria-label': label });
+    const paint = (v) => { for (const b of el.children) b.setAttribute('aria-checked', String(Number(b.dataset.v) === v)); };
+    for (const [v, text] of options) el.append(h('button', { type: 'button', role: 'radio', 'data-v': v, onclick: () => { paint(v); onChange(v); } }, text));
+    paint(value);
+    return el;
+  };
+
+  const save = () => {
+    const n = clean(name.value, 40);
+    if (n.length < 2) {
+      name.focus();
+      return toast('The name needs 2 characters or more.', 'bad');
+    }
+    const p = clean(pin.value, 16);
+    if (d.join === 'pin' && !wasPin && p.length < 3) {
+      pin.focus();
+      return toast(ERR.pin_required, 'bad');
+    }
+    if (p && p.length < 3) return toast(ERR.pin_required, 'bad');
+    if (!requireOnline()) return;
+    S.saving = code;
+    net.send({ t: 'space.update', space: code, name: n, description: clean(desc.value, 120), rules: d, ...(d.join === 'pin' && p ? { pin: p } : {}) });
+  };
+
+  const el = h('main', { class: 'screen rules' },
+    h('header', { class: 'bar' }, h('a', { class: 'round', href: `#/s/${code}/people`, 'aria-label': 'Back' }, icon('back')), h('h1', {}, 'Space rules')),
+    h('div', { class: 'scroll pad' },
+      h('div', { class: 'space-id' }, orb(code, 56), h('div', {}, h('h2', {}, sp.info.name), h('p', {}, 'You own this space · code ', h('span', { class: 'mono' }, code)))),
+
+      h('section', { class: 'panel' },
+        h('span', { class: 'k' }, 'About'),
+        h('div', { class: 'field-row' }, h('label', { for: 'r-name', class: 'label-sm' }, 'Name'), name),
+        h('div', { class: 'field-row' }, h('label', { for: 'r-desc', class: 'label-sm' }, 'Description'), desc)),
+
+      h('section', { class: 'panel' },
+        h('span', { class: 'k' }, 'Access'),
+        h('div', { class: 'set' }, h('div', { class: 'l' }, 'Who can get in'), h('div', { class: 'hint' }, 'Anyone, people with the PIN, or only people you approve.'),
+          seg('Who can get in', [['open', 'Anyone'], ['pin', 'With PIN'], ['approval', 'I approve']], d.join, (v) => {
+            d.join = v;
+            pinRow.hidden = v !== 'pin';
+          })),
+        pinRow,
+        toggleRow('Show on the nearby list', 'Off means people need the code to find it.', d.listed, (v) => (d.listed = v))),
+
+      h('section', { class: 'panel' },
+        h('span', { class: 'k' }, 'Conversation'),
+        h('div', { class: 'set' }, h('div', { class: 'l' }, 'Who can post'), h('div', { class: 'hint' }, 'Moderators only turns this into an announcement space.'),
+          seg('Who can post', [['everyone', 'Everyone'], ['mods', 'Moderators']], d.post, (v) => (d.post = v))),
+        h('div', { class: 'set' }, h('div', { class: 'l' }, 'Slow mode'), h('div', { class: 'hint' }, 'How long members wait between messages. Moderators are never slowed.'),
+          choice('Slow mode', [[0, 'Off'], [5000, '5 s'], [10000, '10 s'], [30000, '30 s'], [60000, '1 min']], d.slowMs, (v) => (d.slowMs = v))),
+        h('div', { class: 'set' }, h('div', { class: 'l' }, 'Longest message'), h('div', { class: 'hint' }, 'In characters.'),
+          choice('Longest message', [[140, '140'], [280, '280'], [500, '500'], [1000, '1000']], d.maxLen, (v) => (d.maxLen = v))),
+        toggleRow('Read receipts', 'Show who has seen each message.', d.acks, (v) => (d.acks = v))),
+
+      h('section', { class: 'panel' },
+        h('span', { class: 'k' }, 'Quick replies'),
+        h('div', { class: 'set' },
+          h('div', { class: 'row' }, h('div', { class: 'l' }, 'One-tap replies'), qCount),
+          h('div', { class: 'hint' }, 'Buttons above everyone’s keyboard, for things people say a lot.'),
+          chips,
+          h('div', { class: 'add-row' }, h('label', { class: 'sr', for: 'r-quick' }, 'New quick reply'), qInput, h('button', { class: 'btn ghost sm', type: 'button', onclick: addQuick }, 'Add')))),
+
+      h('section', { class: 'danger-card' },
+        h('div', {}, h('b', {}, 'Close this space'), h('p', {}, 'Removes it for everyone. This can’t be undone.')),
+        h('button', {
+          class: 'round danger',
+          type: 'button',
+          'aria-label': 'Close this space',
+          onclick: () => confirmSheet({
+            title: `Close ${sp.info.name}?`,
+            body: 'Everyone is removed and the messages are gone for good.',
+            action: 'Close space',
+            danger: true,
+            onConfirm: () => net.send({ t: 'space.delete', space: code }),
+          }),
+        }, icon('trash'))),
+      h('div', { class: 'fab-space' })),
+    h('div', { class: 'dock' }, h('button', { class: 'btn zap wide', type: 'button', onclick: save }, 'Save rules')));
+
+  // The form is a local draft: incoming updates must not wipe what the owner is typing.
+  return { el };
+}
+
+function helpView() {
+  const tip = (title, text) => h('li', {}, h('b', {}, title), h('p', {}, text));
+  const el = h('main', { class: 'screen help' },
+    h('header', { class: 'bar' }, h('a', { class: 'round', href: '#/', 'aria-label': 'Back' }, icon('back')), h('h1', {}, 'Can’t connect?')),
+    h('div', { class: 'scroll pad' },
+      h('p', { class: 'lede' }, 'Frequency runs on one device on your Wi-Fi (the host). Everyone else connects to it. No internet is involved, so most problems come down to the network.'),
+      h('ol', { class: 'tips' },
+        tip('Join the same Wi-Fi', 'Your phone must be on the same Wi-Fi network as the host, not on mobile data or a different network.'),
+        tip('Stop your phone leaving the Wi-Fi', 'Phones often drop Wi-Fi that has no internet. Turn off “Switch to mobile data” or “Smart network switch”, and if your phone asks whether to stay connected to a network with no internet, choose to stay.'),
+        tip('Check the host is awake', 'The host device must be on, plugged in if possible, with Frequency running. If it sleeps, everyone disconnects.'),
+        tip('Check the address', 'Use the exact address or QR code shown on the host, including the number after the colon, for example 192.168.0.12:3000.'),
+        tip('Keep your screen on', 'Browsers pause pages when the screen locks. Frequency reconnects by itself when you come back, but for live use, set a longer screen timeout.'),
+        tip('Still stuck?', 'Some routers stop devices from seeing each other (often called “AP isolation” or “client isolation”). Whoever manages the router can switch it off.')),
+      h('p', { class: 'small' }, 'Your connection: ', h('b', {}, S.conn === 'online' ? 'connected' : S.conn === 'connecting' ? 'connecting' : 'not connected'), ` to ${location.host}.`)));
+  return { el };
+}
+
+const VIEWS = { welcome: welcomeView, home: homeView, chat: chatView, people: peopleView, rules: rulesView, help: helpView };
+
+// ============================================================================
+// Boot
+// ============================================================================
+
+if (S.name) net.connect();
+render();

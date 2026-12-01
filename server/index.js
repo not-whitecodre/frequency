@@ -1,36 +1,35 @@
-import os from 'node:os';
 import qrcode from 'qrcode-terminal';
 import { createApp } from './app.js';
+import { publicUrls } from './network.js';
 
 const port = Number(process.env.PORT) || 3000;
+const urls = () => publicUrls(port);
 
-// Private-range IPv4 addresses first: that's the router's LAN, not a VPN/docker bridge.
-export function lanAddresses() {
-  const found = [];
-  for (const addrs of Object.values(os.networkInterfaces())) {
-    for (const a of addrs ?? []) {
-      if (a.family !== 'IPv4' || a.internal) continue;
-      const [x, y] = a.address.split('.').map(Number);
-      const rank = x === 192 && y === 168 ? 0 : x === 10 ? 1 : x === 172 && y >= 16 && y <= 31 ? 2 : 3;
-      found.push({ address: a.address, rank });
-    }
+const { server } = createApp({ urls });
+
+server.on('error', (err) => {
+  if (err.code === 'EADDRINUSE') {
+    console.error(`\n  Port ${port} is busy. Try another one, for example: PORT=3001 npm start\n`);
+  } else {
+    console.error(err);
   }
-  return found.sort((a, b) => a.rank - b.rank).map((f) => f.address);
-}
-
-const { server } = createApp();
+  process.exit(1);
+});
 
 server.listen(port, '0.0.0.0', () => {
-  const ips = lanAddresses();
-  console.log('\n  LAN messenger is running (no internet needed)\n');
-  if (ips.length === 0) {
-    console.log(`  No network found. Connect to the router's Wi-Fi, then restart.\n  Local: http://localhost:${port}\n`);
+  const list = urls();
+  console.log('\n  Frequency is running. No internet needed.\n');
+  if (list.length === 0) {
+    console.log("  No Wi-Fi or network found. Connect this device to the router (or turn on its hotspot), then restart.");
+    console.log(`  On this device only: http://localhost:${port}\n`);
     return;
   }
-  for (const ip of ips) console.log(`  http://${ip}:${port}`);
-  console.log('');
-  console.log('  Scan to join:\n');
-  qrcode.generate(`http://${ips[0]}:${port}`, { small: true });
+  console.log('  People on the same Wi-Fi can open:\n');
+  console.log(`    ${list[0]}`);
+  for (const other of list.slice(1)) console.log(`    ${other}   (other network)`);
+  console.log('\n  Or scan:\n');
+  qrcode.generate(list[0], { small: true });
+  console.log('  Wrong address? Set it yourself: HOST_IP=192.168.0.12 npm start\n');
 });
 
 for (const sig of ['SIGINT', 'SIGTERM']) {

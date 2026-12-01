@@ -246,7 +246,7 @@ export class Hub {
       if (member) member.name = name;
     }
 
-    conn.send({ t: 'ready', you: { uid: user.uid, name }, spaces: this.#listing() });
+    conn.send({ t: 'ready', you: { uid: user.uid, name }, spaces: this.#listing(), mine: this.#codesOf(user) });
     for (const code of this.#codesOf(user)) conn.send(this.#joinedFrame(this.spaces.get(code), user));
     this.#presenceFor(user);
   }

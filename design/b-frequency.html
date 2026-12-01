@@ -1,0 +1,359 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Direction B: Frequency</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400..800&family=DM+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+  :root {
+    --bg: #0e0c14;
+    --bg-2: #15121d;
+    --card: #1c1826;
+    --card-2: #252032;
+    --line: #2d2839;
+    --text: #f4f1fa;
+    --text-2: #c2bad3;
+    --text-3: #8f87a3;
+    --zap: #d7ff4a;
+    --zap-ink: #12140a;
+    --live: #3ddc97;
+    --danger: #ff6b6b;
+    --glow: 0 10px 40px -8px rgba(215,255,74,.45);
+    --frame: 0 40px 80px -40px rgba(0,0,0,.9), 0 0 0 1px rgba(255,255,255,.04);
+    --display: "Bricolage Grotesque", system-ui, -apple-system, "Segoe UI", sans-serif;
+    --mono: "DM Mono", ui-monospace, Menlo, monospace;
+    --p1: #ff8a5b; --p2: #7cb8ff; --p3: #c79bff; --p4: #5fe3b5; --p5: #ffcf5c;
+  }
+  @media (prefers-color-scheme: light) {
+    :root {
+      --bg: #f5f3fa; --bg-2: #ece8f4; --card: #ffffff; --card-2: #f1edf8; --line: #e0daeb;
+      --text: #15121d; --text-2: #4a4458; --text-3: #6d6680; --zap: #c4f000; --zap-ink: #12140a;
+      --live: #12a66a; --danger: #d8343a; --glow: 0 10px 30px -10px rgba(140,170,0,.5);
+      --frame: 0 40px 80px -40px rgba(40,20,80,.35), 0 0 0 1px rgba(20,10,40,.06);
+      --p1: #e2582a; --p2: #2f72d6; --p3: #8a4fe0; --p4: #11966b; --p5: #b07d00;
+    }
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { background: var(--bg); color: var(--text); font: 15px/1.5 var(--display); font-optical-sizing: auto; -webkit-font-smoothing: antialiased; padding: 40px 16px 80px; }
+  button, input { font: inherit; color: inherit; }
+  button { cursor: pointer; background: none; border: 0; }
+  .ic { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+  .mono { font-family: var(--mono); font-size: 12px; letter-spacing: .02em; }
+
+  /* ---------- orbs: each space's identity, generated from its code ---------- */
+  .orb { border-radius: 50%; flex: none; position: relative; box-shadow: inset 0 -6px 14px rgba(0,0,0,.28), inset 0 5px 10px rgba(255,255,255,.35); }
+  .o1 { background: radial-gradient(circle at 28% 22%, #ffe08a, transparent 55%), radial-gradient(circle at 78% 82%, #ff3d7f, transparent 60%), #ff7a45; }
+  .o2 { background: radial-gradient(circle at 25% 25%, #8ff7dc, transparent 55%), radial-gradient(circle at 80% 80%, #6b4dff, transparent 60%), #4a8dff; }
+  .o3 { background: radial-gradient(circle at 30% 20%, #f5ff9a, transparent 55%), radial-gradient(circle at 75% 85%, #0f9e6e, transparent 60%), #45d98c; }
+  .o4 { background: radial-gradient(circle at 25% 25%, #ffc2e6, transparent 55%), radial-gradient(circle at 80% 80%, #5b3cf0, transparent 60%), #c77dff; }
+  .o5 { background: radial-gradient(circle at 30% 25%, #fff0b3, transparent 55%), radial-gradient(circle at 80% 80%, #ff5757, transparent 60%), #ffab4a; }
+  .orb.on::after { content: ""; position: absolute; inset: -5px; border-radius: 50%; border: 2px solid var(--live); opacity: 0; animation: ping 2.4s ease-out infinite; }
+  @keyframes ping { 0% { transform: scale(.9); opacity: .8; } 100% { transform: scale(1.25); opacity: 0; } }
+
+  /* ---------- presentation ---------- */
+  .intro { max-width: 1160px; margin: 0 auto 52px; display: grid; gap: 32px; }
+  @media (min-width: 900px) { .intro { grid-template-columns: 1.15fr 1fr; align-items: end; } }
+  .eyebrow { color: var(--text-3); text-transform: uppercase; letter-spacing: .14em; font-size: 11px; }
+  .intro h1 { font-size: clamp(64px, 12vw, 128px); font-weight: 800; line-height: .88; letter-spacing: -.045em; margin-top: 10px; display: flex; align-items: center; gap: .12em; flex-wrap: wrap; }
+  .intro h1 .orb { width: .62em; height: .62em; }
+  .intro p { color: var(--text-2); max-width: 56ch; margin-top: 18px; font-size: 16.5px; }
+  .facts { display: grid; gap: 16px; }
+  .swatches { display: grid; grid-template-columns: repeat(5, 1fr); gap: 8px; }
+  .sw { height: 88px; border-radius: 18px; padding: 10px; display: flex; align-items: flex-end; font-family: var(--mono); font-size: 10.5px; line-height: 1.3; }
+  .type { display: grid; grid-template-columns: 1.4fr 1fr; gap: 8px; }
+  .type div { background: var(--card); border-radius: 18px; padding: 14px; }
+  .type b { display: block; font-size: 34px; line-height: 1; margin-bottom: 8px; }
+  .type span { color: var(--text-3); }
+  .notes { list-style: none; display: grid; gap: 8px; }
+  .notes li { background: var(--card); border-radius: 14px; padding: 10px 14px; color: var(--text-2); font-size: 14px; display: flex; gap: 10px; }
+  .notes li::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--zap); margin-top: 7px; flex: none; }
+
+  .screens { display: flex; flex-wrap: wrap; gap: 32px; justify-content: center; max-width: 1160px; margin: 0 auto; }
+  .screen { width: 360px; max-width: 100%; }
+  .screen > .mono { color: var(--text-3); display: block; margin: 0 8px 12px; text-transform: uppercase; letter-spacing: .14em; font-size: 11px; }
+  .phone { position: relative; height: 740px; background: var(--bg); border-radius: 38px; overflow: hidden; display: flex; flex-direction: column; box-shadow: var(--frame); }
+  .scroll { flex: 1; overflow-y: auto; overflow-x: hidden; scrollbar-width: none; }
+
+  /* ---------- shared ---------- */
+  .pill { display: inline-flex; align-items: center; gap: 8px; height: 34px; padding: 0 14px; border-radius: 99px; background: var(--card); font-size: 13px; font-weight: 500; color: var(--text-2); }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--live); box-shadow: 0 0 10px var(--live); flex: none; }
+  .round { width: 44px; height: 44px; border-radius: 50%; background: var(--card); display: grid; place-items: center; flex: none; }
+  .zap-btn { height: 56px; border-radius: 99px; background: var(--zap); color: var(--zap-ink); font-weight: 700; font-size: 16px; display: inline-flex; align-items: center; justify-content: center; gap: 8px; padding: 0 24px; box-shadow: var(--glow); }
+  .zap-btn:active { transform: scale(.97); }
+  .faces { display: flex; }
+  .faces i { width: 22px; height: 22px; border-radius: 50%; border: 2px solid var(--card); margin-left: -7px; font: normal 700 10px/18px var(--display); text-align: center; color: #12101a; }
+  .faces i:first-child { margin-left: 0; }
+
+  /* ---------- home ---------- */
+  .top { display: flex; align-items: center; justify-content: space-between; padding: 18px 18px 0; }
+  .me { width: 44px; height: 44px; border-radius: 50%; display: grid; place-items: center; font-weight: 800; color: #12101a; background: linear-gradient(135deg, var(--p5), var(--p1)); }
+  .hello { padding: 22px 20px 4px; }
+  .hello h2 { font-size: 46px; font-weight: 800; letter-spacing: -.045em; line-height: .95; }
+  .hello p { color: var(--text-3); margin-top: 8px; }
+  .hello p b { color: var(--text); font-weight: 600; }
+  .label { display: flex; justify-content: space-between; padding: 22px 20px 10px; font-size: 13px; font-weight: 600; color: var(--text-2); }
+  .label span:last-child { color: var(--text-3); font-weight: 500; }
+  .rail { display: flex; gap: 16px; overflow-x: auto; padding: 0 20px 4px; scrollbar-width: none; }
+  .rail button { display: grid; justify-items: center; gap: 8px; width: 70px; flex: none; font-size: 12.5px; font-weight: 600; color: var(--text-2); }
+  .rail .orb { width: 64px; height: 64px; }
+  .badge { position: absolute; top: -2px; right: -4px; min-width: 22px; height: 22px; padding: 0 6px; border-radius: 99px; background: var(--zap); color: var(--zap-ink); font: 700 11.5px/22px var(--display); text-align: center; border: 3px solid var(--bg); box-sizing: content-box; }
+  .rail .new { width: 64px; height: 64px; border-radius: 50%; border: 2px dashed var(--line); display: grid; place-items: center; color: var(--text-3); }
+  .codepill { margin: 20px 16px 0; padding: 8px 8px 8px 18px; display: flex; align-items: center; gap: 12px; background: var(--card); border-radius: 22px; }
+  .codepill .t { font-size: 13px; color: var(--text-3); line-height: 1.25; flex: none; }
+  .codepill .t b { display: block; color: var(--text); font-weight: 650; font-size: 14px; }
+  .chars { flex: 1; display: grid; grid-template-columns: repeat(6, 1fr); gap: 4px; min-width: 0; }
+  .chars span { height: 44px; border-radius: 12px; background: var(--card-2); display: grid; place-items: center; font: 500 17px var(--mono); }
+  .chars .c { box-shadow: inset 0 0 0 2px var(--zap); }
+  .cards { display: grid; gap: 10px; padding: 0 16px; }
+  .card { display: grid; grid-template-columns: 52px 1fr; gap: 14px; padding: 14px; background: var(--card); border-radius: 24px; text-align: left; width: 100%; }
+  .card .orb { width: 52px; height: 52px; }
+  .card h4 { font-size: 17px; font-weight: 700; letter-spacing: -.01em; }
+  .card p { font-size: 13.5px; color: var(--text-3); margin-top: 1px; }
+  .card .foot { display: flex; align-items: center; gap: 10px; margin-top: 10px; flex-wrap: wrap; }
+  .card .here { font-size: 12.5px; font-weight: 600; color: var(--text-2); }
+  .tag { display: inline-flex; align-items: center; gap: 5px; height: 24px; padding: 0 9px; border-radius: 99px; background: var(--card-2); font-size: 11.5px; font-weight: 600; color: var(--text-2); }
+  .tag .ic { width: 13px; height: 13px; }
+  .fab { position: absolute; right: 16px; bottom: 18px; }
+
+  /* ---------- chat ---------- */
+  .chat-head { display: flex; align-items: center; gap: 10px; padding: 14px 14px 12px; background: color-mix(in srgb, var(--bg) 85%, transparent); }
+  .chat-head .orb { width: 42px; height: 42px; }
+  .chat-head .t { flex: 1; min-width: 0; }
+  .chat-head h3 { font-size: 19px; font-weight: 750; letter-spacing: -.02em; line-height: 1.15; }
+  .chat-head .mono { color: var(--text-3); display: flex; align-items: center; gap: 7px; }
+  .pin { display: flex; gap: 10px; align-items: center; margin: 4px 14px 6px; padding: 10px 12px; background: var(--card); border-radius: 16px; font-size: 13.5px; color: var(--text-2); }
+  .pin .ic { color: var(--zap); width: 18px; height: 18px; }
+  .pin b { color: var(--text); font-weight: 650; }
+  .thread { padding: 6px 14px 12px; display: flex; flex-direction: column; gap: 4px; }
+  .day { align-self: center; margin: 10px 0 6px; font-size: 12px; color: var(--text-3); font-weight: 600; }
+  .event { align-self: center; margin: 10px 0; height: 28px; padding: 0 12px; border-radius: 99px; background: var(--bg-2); font-size: 12px; color: var(--text-3); display: inline-flex; align-items: center; gap: 6px; }
+  .m { display: grid; grid-template-columns: 30px auto; gap: 8px; align-items: end; max-width: 86%; margin-top: 6px; }
+  .m.cont { margin-top: 0; }
+  .m .av { width: 30px; height: 30px; border-radius: 50%; display: grid; place-items: center; font-weight: 800; font-size: 12.5px; color: #12101a; }
+  .m.cont .av, .m.first .av { visibility: hidden; }
+  .bubble { background: var(--card); padding: 9px 14px 10px; border-radius: 20px 20px 20px 6px; font-size: 15.5px; line-height: 1.4; }
+  .m.first .bubble { border-radius: 20px 20px 20px 6px; }
+  .m.first + .m.cont .bubble, .m.first .bubble { border-bottom-left-radius: 6px; }
+  .bubble .n { display: block; font-size: 12.5px; font-weight: 700; margin-bottom: 1px; }
+  .bubble .r { font-weight: 600; font-size: 10.5px; padding: 1px 6px; border-radius: 6px; background: var(--card-2); color: var(--text-2); margin-left: 6px; vertical-align: 1px; }
+  .mine { align-self: flex-end; max-width: 80%; display: grid; justify-items: end; gap: 5px; margin: 8px 0 4px; }
+  .mine .bubble { background: var(--zap); color: var(--zap-ink); border-radius: 20px 20px 6px 20px; font-weight: 500; }
+  .seen { display: flex; align-items: center; gap: 6px; font-size: 11.5px; color: var(--text-3); }
+  .seen .faces i { width: 18px; height: 18px; font-size: 8.5px; line-height: 14px; border-color: var(--bg); margin-left: -6px; }
+  .quick { display: flex; gap: 8px; overflow-x: auto; padding: 8px 14px 4px; scrollbar-width: none; }
+  .quick button { flex: none; height: 40px; padding: 0 16px; border-radius: 99px; background: var(--card); font-size: 14px; font-weight: 600; color: var(--text-2); box-shadow: inset 0 0 0 1px var(--line); }
+  .quick button:active { background: var(--zap); color: var(--zap-ink); }
+  .composer { display: flex; align-items: center; gap: 10px; padding: 10px 14px 18px; }
+  .field { flex: 1; min-width: 0; height: 54px; border-radius: 27px; border: 0; background: var(--card); padding: 0 20px; font-size: 15.5px; outline: none; }
+  .field::placeholder { color: var(--text-3); }
+  .send { width: 54px; height: 54px; border-radius: 50%; background: var(--card-2); color: var(--text-3); display: grid; place-items: center; flex: none; position: relative; overflow: hidden; }
+  .send .fill { position: absolute; left: 0; right: 0; bottom: 0; height: 40%; background: color-mix(in srgb, var(--zap) 35%, transparent); }
+  .send span { position: relative; font: 500 14px var(--mono); color: var(--text); }
+  .slowbar { margin: 0 14px; display: flex; align-items: center; gap: 10px; font-size: 12.5px; color: var(--text-3); font-weight: 500; }
+  .slowbar .track { flex: 1; height: 4px; border-radius: 4px; background: var(--card); overflow: hidden; }
+  .slowbar .track i { display: block; height: 100%; width: 40%; background: var(--zap); border-radius: 4px; }
+
+  /* ---------- rules ---------- */
+  .rules-top { display: flex; align-items: center; gap: 10px; padding: 14px 14px 0; }
+  .rules-top h3 { font-size: 17px; font-weight: 700; }
+  .space-id { display: flex; align-items: center; gap: 14px; padding: 18px 20px 6px; }
+  .space-id .orb { width: 60px; height: 60px; }
+  .space-id h4 { font-size: 30px; font-weight: 800; letter-spacing: -.04em; line-height: 1; }
+  .space-id p { color: var(--text-3); font-size: 13px; margin-top: 4px; }
+  .panel { margin: 12px 14px 0; padding: 4px 16px; background: var(--card); border-radius: 24px; }
+  .panel > .k { display: block; padding: 14px 0 0; font-size: 11px; letter-spacing: .14em; text-transform: uppercase; color: var(--text-3); font-family: var(--mono); }
+  .set { padding: 14px 0; border-bottom: 1px solid var(--line); }
+  .set:last-child { border-bottom: 0; }
+  .set .l { font-weight: 650; font-size: 15.5px; }
+  .set .h { font-size: 13px; color: var(--text-3); margin-top: 1px; }
+  .seg { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 4px; padding: 4px; margin-top: 12px; border-radius: 16px; background: var(--bg-2); }
+  .seg button { height: 42px; border-radius: 12px; font-size: 13.5px; font-weight: 600; color: var(--text-3); }
+  .seg button[aria-pressed="true"] { background: var(--zap); color: var(--zap-ink); }
+  .row { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+  .tog { width: 54px; height: 32px; border-radius: 99px; background: var(--card-2); box-shadow: inset 0 0 0 1px var(--line); position: relative; flex: none; }
+  .tog::after { content: ""; position: absolute; top: 4px; left: 4px; width: 24px; height: 24px; border-radius: 50%; background: var(--text-3); transition: transform .2s cubic-bezier(.3,1.4,.5,1), background .2s; }
+  .tog[aria-checked="true"] { background: var(--zap); box-shadow: none; }
+  .tog[aria-checked="true"]::after { transform: translateX(22px); background: var(--zap-ink); }
+  .choices { display: flex; gap: 6px; margin-top: 12px; flex-wrap: wrap; }
+  .choices button { height: 40px; min-width: 52px; padding: 0 12px; border-radius: 99px; font-size: 13.5px; font-weight: 600; color: var(--text-2); box-shadow: inset 0 0 0 1.5px var(--line); }
+  .choices button[aria-pressed="true"] { background: var(--text); color: var(--bg); box-shadow: none; }
+  .qr { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px; }
+  .qr span { display: inline-flex; align-items: center; gap: 2px; height: 40px; padding: 0 4px 0 14px; border-radius: 99px; background: var(--card-2); font-size: 14px; font-weight: 600; }
+  .qr span button { width: 32px; height: 32px; border-radius: 50%; display: grid; place-items: center; color: var(--text-3); }
+  .qr span button .ic { width: 16px; height: 16px; }
+  .qr .add { padding: 0 14px; background: none; box-shadow: inset 0 0 0 1.5px var(--line); border-style: dashed; color: var(--text-3); gap: 6px; }
+  .qr .add .ic { width: 16px; height: 16px; }
+  .danger { margin: 12px 14px 0; padding: 16px; border-radius: 24px; box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--danger) 40%, transparent); display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+  .danger b { color: var(--danger); font-weight: 650; display: block; }
+  .danger p { font-size: 12.5px; color: var(--text-3); }
+  .danger .round { background: color-mix(in srgb, var(--danger) 16%, transparent); color: var(--danger); }
+  .save { padding: 14px 16px 18px; background: linear-gradient(to top, var(--bg) 65%, transparent); }
+  .save .zap-btn { width: 100%; }
+
+  @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
+</style>
+</head>
+<body>
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="back" viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></symbol>
+  <symbol id="users" viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.8-3.5 3.5-5.5 6.5-5.5s5.7 2 6.5 5.5"/><path d="M16 4.5a3.5 3.5 0 0 1 0 7M18 14.8c1.8.8 3 2.6 3.5 5.2"/></symbol>
+  <symbol id="plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="lock" viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></symbol>
+  <symbol id="ask" viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.8-3.5 3.5-5.5 6.5-5.5 1.4 0 2.8.4 3.9 1.2"/><path d="M15 18l2 2 4-4"/></symbol>
+  <symbol id="horn" viewBox="0 0 24 24"><path d="M3 10v4a1 1 0 0 0 1 1h2l5 4V5L6 9H4a1 1 0 0 0-1 1z"/><path d="M15 9a4 4 0 0 1 0 6M18 6a8 8 0 0 1 0 12"/></symbol>
+  <symbol id="wave" viewBox="0 0 24 24"><path d="M2 12h3l2-6 4 13 3-10 2 5h6"/></symbol>
+  <symbol id="pin" viewBox="0 0 24 24"><path d="M9 4h6l-1 6 3 3H7l3-3-1-6zM12 13v7"/></symbol>
+  <symbol id="x" viewBox="0 0 24 24"><path d="M7 7l10 10M17 7L7 17"/></symbol>
+  <symbol id="trash" viewBox="0 0 24 24"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></symbol>
+  <symbol id="share" viewBox="0 0 24 24"><rect x="4" y="4" width="6" height="6" rx="1"/><rect x="14" y="4" width="6" height="6" rx="1"/><rect x="4" y="14" width="6" height="6" rx="1"/><path d="M14 14h2v2h-2zM18 18h2v2h-2zM18 14h2M14 18v2"/></symbol>
+</svg>
+
+<header class="intro">
+  <div>
+    <span class="eyebrow">Direction B</span>
+    <h1>Frequency <span class="orb o2 on"></span></h1>
+    <p>Everyone on the network is tuned to the same frequency. This direction is lively, social and made for phones: a deep night surface, a chunky expressive grotesque, and one electric lime for anything you can act on. Every space gets a glowing orb, generated from its code, so you can recognise it at a glance long before you read its name.</p>
+  </div>
+  <div class="facts">
+    <div class="swatches">
+      <div class="sw" style="background:#0e0c14;color:#f4f1fa;box-shadow:inset 0 0 0 1px #2d2839">Night<br>0E0C14</div>
+      <div class="sw" style="background:#1c1826;color:#f4f1fa">Card<br>1C1826</div>
+      <div class="sw" style="background:#d7ff4a;color:#12140a">Zap<br>D7FF4A</div>
+      <div class="sw" style="background:#3ddc97;color:#0e0c14">Live<br>3DDC97</div>
+      <div class="sw o4" style="color:#12101a;border-radius:18px">Orbs<br>per space</div>
+    </div>
+    <div class="type">
+      <div><b style="font-weight:800;letter-spacing:-.04em">Aa Gg</b><span class="mono">Bricolage Grotesque</span></div>
+      <div><b style="font-family:var(--mono);font-size:28px;font-weight:500">K7M2</b><span class="mono">DM Mono</span></div>
+    </div>
+    <ul class="notes">
+      <li>Signature: space orbs. Each one is unique, recognisable at thumbnail size, and pulses when people are active.</li>
+      <li>Your spaces sit in a story-style rail, so switching between them is one thumb-tap.</li>
+      <li>Lime is reserved for actions and your own messages, never decoration.</li>
+      <li>Dark-first, with a full light theme. Try switching your system theme.</li>
+    </ul>
+  </div>
+</header>
+
+<main class="screens">
+
+  <!-- ================= HOME ================= -->
+  <section class="screen">
+    <span class="mono">01 / Spaces</span>
+    <div class="phone">
+      <div class="scroll">
+        <div class="top">
+          <span class="pill"><span class="dot"></span>Local network &middot; offline-ready</span>
+          <button class="me" aria-label="Your profile">D</button>
+        </div>
+        <div class="hello"><h2>What's on<br>nearby</h2><p><b>4 spaces</b> &middot; 53 people on this network</p></div>
+
+        <div class="label"><span>Your spaces</span><span>2</span></div>
+        <div class="rail">
+          <button><span class="orb o1 on"><span class="badge">3</span></span>Lab 4</button>
+          <button><span class="orb o2 on"></span>Hack night</button>
+          <button><span class="new"><svg class="ic"><use href="#plus"/></svg></span>New</button>
+        </div>
+
+        <div class="codepill">
+          <div class="t"><b>Got a code?</b>Join private</div>
+          <div class="chars"><span>K</span><span>7</span><span>M</span><span class="c"></span><span></span><span></span></div>
+        </div>
+
+        <div class="label"><span>Open nearby</span><span>Most active first</span></div>
+        <div class="cards">
+          <button class="card"><span class="orb o3 on"></span><div><h4>Notices</h4><p>Updates from the organisers</p>
+            <div class="foot"><span class="faces"><i style="background:var(--p1)">A</i><i style="background:var(--p2)">K</i><i style="background:var(--p4)">T</i></span><span class="here">31 here</span><span class="tag"><svg class="ic"><use href="#horn"/></svg>Announcements</span></div></div></button>
+          <button class="card"><span class="orb o4"></span><div><h4>Book club</h4><p>Chapter six, and who brings snacks</p>
+            <div class="foot"><span class="faces"><i style="background:var(--p3)">M</i><i style="background:var(--p5)">J</i></span><span class="here">3 here</span><span class="tag"><svg class="ic"><use href="#ask"/></svg>Ask to join</span></div></div></button>
+          <button class="card"><span class="orb o5"></span><div><h4>Five-a-side</h4><p>Teams for Saturday</p>
+            <div class="foot"><span class="faces"><i style="background:var(--p2)">S</i></span><span class="here">1 here</span><span class="tag"><svg class="ic"><use href="#lock"/></svg>PIN</span></div></div></button>
+        </div>
+        <div style="height:96px"></div>
+      </div>
+      <button class="zap-btn fab"><svg class="ic"><use href="#plus"/></svg>New space</button>
+    </div>
+  </section>
+
+  <!-- ================= CHAT ================= -->
+  <section class="screen">
+    <span class="mono">02 / Chat</span>
+    <div class="phone">
+      <div class="chat-head">
+        <button class="round" aria-label="Back to spaces"><svg class="ic"><use href="#back"/></svg></button>
+        <span class="orb o1 on"></span>
+        <div class="t"><h3>Lab 4</h3><span class="mono"><span class="dot"></span>12 here &middot; K7M2QX</span></div>
+        <button class="round" aria-label="People and rules"><svg class="ic"><use href="#users"/></svg></button>
+      </div>
+      <div class="pin"><svg class="ic"><use href="#pin"/></svg><span><b>Pinned</b> &middot; Kits go back in the blue crate by 5 pm.</span></div>
+      <div class="scroll">
+        <div class="thread">
+          <span class="day">Today, 2:04 pm</span>
+          <div class="m"><span class="av" style="background:var(--p5)">A</span><div class="bubble"><span class="n" style="color:var(--p5)">Ada<span class="r">Owner</span></span>Is the projector working on your side?</div></div>
+          <div class="m first"><span class="av" style="background:var(--p2)">B</span><div class="bubble"><span class="n" style="color:var(--p2)">Ben</span>Flickering a bit. Probably the cable.</div></div>
+          <div class="m cont"><span class="av" style="background:var(--p2)">B</span><div class="bubble" style="border-top-left-radius:6px">The spare one is in drawer three.</div></div>
+          <div class="mine"><div class="bubble">Swapping it now, give me a minute.</div>
+            <span class="seen"><span class="faces"><i style="background:var(--p5)">A</i><i style="background:var(--p2)">B</i><i style="background:var(--p4)">C</i></span>Seen by 3</span></div>
+          <span class="event"><svg class="ic" style="width:14px;height:14px"><use href="#wave"/></svg>Chidi tuned in</span>
+          <div class="m"><span class="av" style="background:var(--p4)">C</span><div class="bubble"><span class="n" style="color:var(--p4)">Chidi<span class="r">Mod</span></span>Thanks. We start at 2:15 sharp.</div></div>
+        </div>
+      </div>
+      <div class="slowbar"><span>Slow mode</span><span class="track"><i></i></span><span class="mono">6 s</span></div>
+      <div class="quick" aria-label="Quick replies"><button>On my way</button><button>Running late</button><button>Done</button><button>Need a hand</button></div>
+      <div class="composer">
+        <input class="field" placeholder="Say something to Lab 4" aria-label="Message">
+        <button class="send" aria-label="Send available in 6 seconds" disabled><i class="fill"></i><span>6</span></button>
+      </div>
+    </div>
+  </section>
+
+  <!-- ================= RULES ================= -->
+  <section class="screen">
+    <span class="mono">03 / Space rules (owner)</span>
+    <div class="phone">
+      <div class="rules-top"><button class="round" aria-label="Back to chat"><svg class="ic"><use href="#back"/></svg></button><h3 style="flex:1">Space rules</h3><button class="round" aria-label="Show QR code to join"><svg class="ic"><use href="#share"/></svg></button></div>
+      <div class="scroll">
+        <div class="space-id"><span class="orb o1"></span><div><h4>Lab 4</h4><p>You own this space &middot; code <span class="mono">K7M2QX</span></p></div></div>
+
+        <div class="panel">
+          <span class="k">Access</span>
+          <div class="set"><div class="l">Who can get in</div><div class="h">Anyone, people with the PIN, or only people you approve.</div>
+            <div class="seg"><button aria-pressed="true">Anyone</button><button aria-pressed="false">PIN</button><button aria-pressed="false">Approve</button></div></div>
+          <div class="set row"><div><div class="l">Show on the nearby list</div><div class="h">Off means code-only.</div></div><button class="tog" role="switch" aria-checked="true" aria-label="Show on the nearby list"></button></div>
+        </div>
+
+        <div class="panel">
+          <span class="k">Conversation</span>
+          <div class="set"><div class="l">Who can post</div><div class="h">Moderators only turns this into an announcement space.</div>
+            <div class="seg"><button aria-pressed="true">Everyone</button><button aria-pressed="false">Moderators</button></div></div>
+          <div class="set"><div class="l">Slow mode</div><div class="h">Time members wait between messages.</div>
+            <div class="choices"><button aria-pressed="false">Off</button><button aria-pressed="false">5 s</button><button aria-pressed="true">10 s</button><button aria-pressed="false">30 s</button><button aria-pressed="false">1 min</button></div></div>
+          <div class="set row"><div><div class="l">Read receipts</div><div class="h">Show who has seen each message.</div></div><button class="tog" role="switch" aria-checked="true" aria-label="Read receipts"></button></div>
+        </div>
+
+        <div class="panel">
+          <span class="k">Quick replies &middot; 4 of 12</span>
+          <div class="set"><div class="l">One-tap replies</div><div class="h">Shown above everyone's keyboard.</div>
+            <div class="qr">
+              <span>On my way<button aria-label="Remove On my way"><svg class="ic"><use href="#x"/></svg></button></span>
+              <span>Running late<button aria-label="Remove Running late"><svg class="ic"><use href="#x"/></svg></button></span>
+              <span>Done<button aria-label="Remove Done"><svg class="ic"><use href="#x"/></svg></button></span>
+              <span>Need a hand<button aria-label="Remove Need a hand"><svg class="ic"><use href="#x"/></svg></button></span>
+              <span class="add"><svg class="ic"><use href="#plus"/></svg>Add</span>
+            </div></div>
+        </div>
+
+        <div class="danger"><div><b>Close this space</b><p>Removes it for everyone. This can't be undone.</p></div><button class="round" aria-label="Close this space"><svg class="ic"><use href="#trash"/></svg></button></div>
+        <div style="height:16px"></div>
+      </div>
+      <div class="save"><button class="zap-btn">Save rules</button></div>
+    </div>
+  </section>
+
+</main>
+</body>
+</html>

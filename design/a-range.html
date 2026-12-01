@@ -1,0 +1,369 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Direction A: Range</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=Geist+Mono:wght@400;500;600&family=Instrument+Serif:ital@0;1&display=swap" rel="stylesheet">
+<style>
+  :root {
+    --paper: #f3efe6;
+    --paper-2: #e9e3d6;
+    --card: #fbf9f4;
+    --ink: #16130f;
+    --ink-2: #4a443b;
+    --ink-3: #6e665a;
+    --rule: #d9d1c1;
+    --signal: #d63d15;
+    --signal-ink: #fff8f2;
+    --live: #1f8a4c;
+    --shadow: 0 1px 0 rgba(22,19,15,.04), 0 30px 60px -30px rgba(22,19,15,.35);
+    --serif: "Instrument Serif", ui-serif, Georgia, serif;
+    --sans: "Geist", system-ui, -apple-system, "Segoe UI", sans-serif;
+    --mono: "Geist Mono", ui-monospace, "SFMono-Regular", Menlo, monospace;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --paper: #12110e; --paper-2: #1c1a15; --card: #1a1813; --ink: #f1ece2; --ink-2: #c3bbad;
+      --ink-3: #9b9284; --rule: #2e2a22; --signal: #ff6a3d; --signal-ink: #1a0d07; --live: #4cc27e;
+      --shadow: 0 30px 60px -30px rgba(0,0,0,.8);
+    }
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { background: var(--paper); color: var(--ink); font: 15px/1.5 var(--sans); -webkit-font-smoothing: antialiased; padding: 40px 16px 80px; }
+  button, input { font: inherit; color: inherit; }
+  button { cursor: pointer; background: none; border: 0; }
+  .ic { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+  .mono { font-family: var(--mono); font-size: 11px; letter-spacing: .08em; text-transform: uppercase; }
+
+  /* ---------- presentation ---------- */
+  .intro { max-width: 1160px; margin: 0 auto 48px; display: grid; gap: 28px; grid-template-columns: 1fr; }
+  @media (min-width: 900px) { .intro { grid-template-columns: 1.1fr 1fr; align-items: end; } }
+  .eyebrow { color: var(--ink-3); }
+  .intro h1 { font: 400 clamp(64px, 12vw, 128px)/.9 var(--serif); letter-spacing: -.02em; margin-top: 8px; }
+  .intro h1 em { color: var(--signal); }
+  .intro p { color: var(--ink-2); max-width: 56ch; margin-top: 16px; font-size: 16px; }
+  .facts { display: grid; gap: 18px; }
+  .swatches { display: grid; grid-template-columns: repeat(5, 1fr); border: 1px solid var(--rule); border-radius: 14px; overflow: hidden; }
+  .sw { height: 84px; padding: 8px; display: flex; align-items: flex-end; font-family: var(--mono); font-size: 10px; letter-spacing: .04em; }
+  .type { display: grid; grid-template-columns: repeat(3, 1fr); gap: 1px; background: var(--rule); border: 1px solid var(--rule); border-radius: 14px; overflow: hidden; }
+  .type div { background: var(--paper); padding: 12px; }
+  .type b { display: block; font-weight: 400; font-size: 30px; line-height: 1.1; margin-bottom: 4px; }
+  .type span { color: var(--ink-3); }
+  .notes { list-style: none; display: grid; gap: 8px; color: var(--ink-2); }
+  .notes li { display: grid; grid-template-columns: 28px 1fr; }
+  .notes li::before { content: attr(data-n); font-family: var(--mono); font-size: 11px; color: var(--signal); padding-top: 3px; }
+
+  .screens { display: flex; flex-wrap: wrap; gap: 32px; justify-content: center; max-width: 1160px; margin: 0 auto; }
+  .screen { width: 360px; max-width: 100%; }
+  .screen > .mono { color: var(--ink-3); display: block; margin: 0 6px 12px; }
+  .phone { position: relative; height: 740px; background: var(--paper); border: 1px solid var(--rule); border-radius: 34px; overflow: hidden; display: flex; flex-direction: column; box-shadow: var(--shadow); isolation: isolate; }
+  .scroll { flex: 1; overflow-y: auto; overflow-x: hidden; }
+
+  /* ---------- shared bits ---------- */
+  .strip { display: flex; align-items: center; gap: 8px; padding: 14px 20px 0; color: var(--ink-3); }
+  .live { width: 7px; height: 7px; border-radius: 50%; background: var(--live); box-shadow: 0 0 0 3px color-mix(in srgb, var(--live) 18%, transparent); flex: none; }
+  .round { width: 44px; height: 44px; border-radius: 50%; border: 1px solid var(--rule); display: grid; place-items: center; background: var(--card); flex: none; }
+  .btn-ink { height: 52px; border-radius: 16px; background: var(--ink); color: var(--paper); font-weight: 600; display: flex; align-items: center; justify-content: center; gap: 10px; width: 100%; }
+  .btn-ink:active { transform: scale(.985); }
+
+  /* ---------- home ---------- */
+  .home-head { position: relative; padding: 22px 20px 18px; }
+  .home-head h2 { font: 400 52px/.95 var(--serif); letter-spacing: -.02em; position: relative; }
+  .home-head h2 em { color: var(--ink-3); }
+  .home-head .mono { color: var(--ink-3); margin-top: 10px; display: block; position: relative; }
+  .rings { position: absolute; top: -34px; right: -46px; width: 210px; height: 210px; z-index: -1; }
+  .rings circle.r { fill: none; stroke: var(--rule); }
+  .rings .pulse { fill: none; stroke: var(--signal); stroke-width: 1.2; transform-origin: 105px 105px; animation: pulse 3.2s ease-out infinite; }
+  @keyframes pulse { from { transform: scale(.12); opacity: .9; } to { transform: scale(1); opacity: 0; } }
+
+  .codebox { margin: 0 20px 8px; padding: 14px; border: 1px solid var(--rule); border-radius: 18px; background: var(--card); }
+  .codebox label { display: block; font-size: 13px; color: var(--ink-2); margin-bottom: 10px; }
+  .code-row { display: flex; gap: 8px; }
+  .slots { flex: 1; display: grid; grid-template-columns: repeat(6, 1fr); gap: 4px; min-width: 0; }
+  .slot { height: 46px; border-radius: 10px; background: var(--paper-2); display: grid; place-items: center; font: 600 18px var(--mono); }
+  .slot.caret { box-shadow: inset 0 0 0 1.5px var(--ink); }
+  .slot.caret::after { content: ""; width: 1.5px; height: 20px; background: var(--ink); animation: blink 1s steps(2) infinite; }
+  @keyframes blink { 50% { opacity: 0; } }
+  .join { height: 46px; padding: 0 16px; border-radius: 12px; background: var(--ink); color: var(--paper); font-weight: 600; }
+
+  .section-label { display: flex; justify-content: space-between; align-items: baseline; padding: 22px 20px 6px; color: var(--ink-3); }
+  .index { list-style: none; margin: 0 20px; }
+  .index li { border-top: 1px solid var(--rule); }
+  .index li:last-child { border-bottom: 1px solid var(--rule); }
+  .entry { display: grid; grid-template-columns: 26px 1fr auto; gap: 10px; align-items: start; width: 100%; text-align: left; padding: 14px 0; }
+  .entry .n { font: 500 11px/2.4 var(--mono); color: var(--ink-3); }
+  .entry .name { font: 400 26px/1.05 var(--serif); letter-spacing: -.01em; }
+  .entry .desc { font-size: 13px; color: var(--ink-2); margin-top: 3px; }
+  .entry .tag { display: inline-flex; align-items: center; gap: 5px; margin-top: 8px; color: var(--ink-3); }
+  .entry .tag .ic { width: 13px; height: 13px; }
+  .entry .here { text-align: right; padding-top: 4px; }
+  .entry .here b { display: flex; align-items: center; gap: 6px; justify-content: flex-end; font: 500 15px var(--mono); }
+  .entry .here span { color: var(--ink-3); font-size: 11px; }
+  .unread { display: inline-grid; place-items: center; min-width: 20px; height: 20px; padding: 0 6px; border-radius: 99px; background: var(--signal); color: var(--signal-ink); font: 600 11px var(--mono); margin-left: 8px; vertical-align: 6px; }
+  .dock { padding: 14px 20px 20px; background: linear-gradient(to top, var(--paper) 70%, transparent); }
+
+  /* ---------- chat ---------- */
+  .chat-head { display: flex; align-items: center; gap: 12px; padding: 14px 16px 12px; border-bottom: 1px solid var(--rule); }
+  .chat-head .t { flex: 1; min-width: 0; }
+  .chat-head h3 { font: 400 28px/1 var(--serif); letter-spacing: -.01em; }
+  .chat-head .mono { color: var(--ink-3); display: flex; align-items: center; gap: 6px; margin-top: 5px; }
+  .pinned { display: grid; grid-template-columns: auto 1fr; gap: 10px; align-items: start; margin: 12px 16px 0; padding: 10px 12px; border-left: 2px solid var(--signal); background: var(--card); border-radius: 0 12px 12px 0; font-size: 13px; color: var(--ink-2); }
+  .pinned .mono { color: var(--signal); padding-top: 2px; }
+  .thread { padding: 6px 16px 12px; display: flex; flex-direction: column; }
+  .sys { align-self: center; color: var(--ink-3); margin: 14px 0 6px; display: flex; align-items: center; gap: 10px; width: 100%; }
+  .sys::before, .sys::after { content: ""; flex: 1; height: 1px; background: var(--rule); }
+  .m { display: grid; grid-template-columns: 34px 1fr; gap: 10px; padding: 8px 0; }
+  .m + .m.cont { padding-top: 0; }
+  .av { width: 34px; height: 34px; border-radius: 50%; display: grid; place-items: center; font: 400 18px var(--serif); background: var(--paper-2); color: var(--ink); }
+  .m.cont .av { visibility: hidden; height: 0; }
+  .who { display: flex; align-items: baseline; gap: 8px; margin-bottom: 2px; }
+  .who b { font-weight: 600; font-size: 14px; }
+  .who .mono { color: var(--ink-3); font-size: 10px; }
+  .who .role { color: var(--signal); }
+  .m p { font-size: 15.5px; line-height: 1.45; }
+  .mine { align-self: flex-end; max-width: 80%; margin: 10px 0 4px; text-align: right; }
+  .mine p { background: var(--ink); color: var(--paper); padding: 10px 14px; border-radius: 18px 18px 4px 18px; text-align: left; font-size: 15.5px; }
+  .mine .mono { color: var(--ink-3); display: block; margin-top: 6px; font-size: 10px; }
+  .quick { display: flex; gap: 8px; overflow-x: auto; padding: 8px 16px; scrollbar-width: none; }
+  .quick button { flex: none; height: 40px; padding: 0 16px; border-radius: 99px; border: 1px solid var(--rule); background: var(--card); font-size: 14px; font-weight: 500; }
+  .quick button:active { background: var(--ink); color: var(--paper); }
+  .composer { display: flex; align-items: center; gap: 10px; padding: 10px 14px 18px; }
+  .field { flex: 1; min-width: 0; height: 52px; border-radius: 26px; border: 1px solid var(--rule); background: var(--card); padding: 0 18px; font-size: 15px; }
+  .field::placeholder { color: var(--ink-3); }
+  .send { position: relative; width: 52px; height: 52px; border-radius: 50%; background: var(--paper-2); color: var(--ink-3); display: grid; place-items: center; flex: none; }
+  .send svg.ring { position: absolute; inset: 0; width: 52px; height: 52px; transform: rotate(-90deg); }
+  .send svg.ring circle { fill: none; stroke-width: 2.5; }
+  .send .num { font: 600 14px var(--mono); }
+  .slow { padding: 0 16px; color: var(--ink-3); display: flex; justify-content: space-between; }
+
+  /* ---------- rules ---------- */
+  .rules-head { display: flex; align-items: center; gap: 12px; padding: 14px 16px 6px; }
+  .rules-title { padding: 6px 20px 10px; }
+  .rules-title h3 { font: 400 46px/.95 var(--serif); letter-spacing: -.02em; }
+  .rules-title h3 em { color: var(--ink-3); }
+  .rules-title p { color: var(--ink-2); font-size: 13px; margin-top: 8px; }
+  .block { padding: 18px 20px 4px; }
+  .block > .mono { color: var(--signal); display: block; margin-bottom: 4px; }
+  .set { padding: 14px 0; border-bottom: 1px solid var(--rule); }
+  .set:last-child { border-bottom: 0; }
+  .set .l { font-weight: 600; }
+  .set .h { font-size: 13px; color: var(--ink-3); margin-top: 1px; }
+  .seg { display: grid; grid-auto-columns: 1fr; grid-auto-flow: column; margin-top: 10px; border: 1px solid var(--ink); border-radius: 12px; overflow: hidden; }
+  .seg button { height: 42px; font-size: 13.5px; font-weight: 500; border-left: 1px solid var(--ink); }
+  .seg button:first-child { border-left: 0; }
+  .seg button[aria-pressed="true"] { background: var(--ink); color: var(--paper); }
+  .row { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+  .sw-t { width: 50px; height: 30px; border-radius: 99px; background: var(--paper-2); border: 1px solid var(--rule); position: relative; flex: none; }
+  .sw-t::after { content: ""; position: absolute; top: 3px; left: 3px; width: 22px; height: 22px; border-radius: 50%; background: var(--ink-3); transition: transform .2s, background .2s; }
+  .sw-t[aria-checked="true"] { background: var(--ink); border-color: var(--ink); }
+  .sw-t[aria-checked="true"]::after { transform: translateX(20px); background: var(--paper); }
+  .scale { margin-top: 14px; position: relative; display: grid; grid-template-columns: repeat(5, 1fr); }
+  .scale::before { content: ""; position: absolute; left: 10%; right: 10%; top: 10px; height: 1px; background: var(--rule); }
+  .scale button { position: relative; display: grid; justify-items: center; gap: 8px; min-height: 44px; font: 500 11px var(--mono); color: var(--ink-3); }
+  .scale button::before { content: ""; width: 9px; height: 9px; border-radius: 50%; background: var(--paper); border: 1.5px solid var(--ink-3); margin-top: 5px; }
+  .scale button[aria-pressed="true"] { color: var(--ink); }
+  .scale button[aria-pressed="true"]::before { width: 19px; height: 19px; margin-top: 0; background: var(--signal); border-color: var(--signal); }
+  .replies { list-style: none; margin-top: 10px; border: 1px solid var(--rule); border-radius: 14px; background: var(--card); overflow: hidden; }
+  .replies li { display: flex; align-items: center; gap: 10px; padding-left: 12px; border-top: 1px solid var(--rule); min-height: 48px; }
+  .replies li:first-child { border-top: 0; }
+  .replies li span { flex: 1; font-size: 14.5px; }
+  .replies .grip { color: var(--ink-3); }
+  .replies li button { width: 48px; height: 48px; display: grid; place-items: center; color: var(--ink-3); }
+  .replies li.add { color: var(--ink-3); font-size: 14px; gap: 8px; }
+  .count { color: var(--ink-3); }
+  .danger { margin: 18px 20px 8px; padding-top: 16px; border-top: 1px dashed var(--rule); color: var(--signal); font-weight: 600; display: flex; align-items: center; gap: 8px; min-height: 44px; }
+
+  @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
+</style>
+</head>
+<body>
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="back" viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></symbol>
+  <symbol id="users" viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.8-3.5 3.5-5.5 6.5-5.5s5.7 2 6.5 5.5"/><path d="M16 4.5a3.5 3.5 0 0 1 0 7M18 14.8c1.8.8 3 2.6 3.5 5.2"/></symbol>
+  <symbol id="plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="lock" viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></symbol>
+  <symbol id="ask" viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.8-3.5 3.5-5.5 6.5-5.5 1.4 0 2.8.4 3.9 1.2"/><path d="M15 18l2 2 4-4"/></symbol>
+  <symbol id="horn" viewBox="0 0 24 24"><path d="M3 10v4a1 1 0 0 0 1 1h2l5 4V5L6 9H4a1 1 0 0 0-1 1z"/><path d="M15 9a4 4 0 0 1 0 6M18 6a8 8 0 0 1 0 12"/></symbol>
+  <symbol id="open" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5c2.5 2.3 3.6 5.2 3.6 8.5s-1.1 6.2-3.6 8.5c-2.5-2.3-3.6-5.2-3.6-8.5S9.5 5.8 12 3.5z"/></symbol>
+  <symbol id="x" viewBox="0 0 24 24"><path d="M7 7l10 10M17 7L7 17"/></symbol>
+  <symbol id="grip" viewBox="0 0 24 24"><path d="M9 6h.01M15 6h.01M9 12h.01M15 12h.01M9 18h.01M15 18h.01" stroke-width="2.6"/></symbol>
+  <symbol id="trash" viewBox="0 0 24 24"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></symbol>
+</svg>
+
+<header class="intro">
+  <div>
+    <span class="mono eyebrow">Direction A</span>
+    <h1>Range<em>.</em></h1>
+    <p>The idea is that everyone in range of the same network is in the same room. Range treats the app like a well-set printed index: a warm paper surface, an editorial serif for names, quiet mono for facts, and one signal-red accent for what needs attention. Calm enough for a classroom, warm enough for a family, serious enough for a work crew.</p>
+  </div>
+  <div class="facts">
+    <div class="swatches">
+      <div class="sw" style="background:#f3efe6;color:#16130f">Paper<br>F3EFE6</div>
+      <div class="sw" style="background:#fbf9f4;color:#16130f;border-left:1px solid #d9d1c1">Card<br>FBF9F4</div>
+      <div class="sw" style="background:#16130f;color:#f3efe6">Ink<br>16130F</div>
+      <div class="sw" style="background:#d63d15;color:#fff8f2">Signal<br>D63D15</div>
+      <div class="sw" style="background:#1f8a4c;color:#f3efe6">Live<br>1F8A4C</div>
+    </div>
+    <div class="type">
+      <div><b style="font-family:var(--serif)">Aa</b><span class="mono">Instrument Serif</span></div>
+      <div><b style="font-family:var(--sans);font-size:26px;font-weight:600">Aa</b><span class="mono">Geist</span></div>
+      <div><b style="font-family:var(--mono);font-size:24px">Aa</b><span class="mono">Geist Mono</span></div>
+    </div>
+    <ul class="notes">
+      <li data-n="01">Signature: radar rings on the home screen that pulse from where you are.</li>
+      <li data-n="02">Slow mode is visible on the send button itself, as a ring that counts down.</li>
+      <li data-n="03">Others' messages are typeset with no bubbles. Only yours are inked, so you can scan your own messages fast.</li>
+      <li data-n="04">Follows light and dark mode automatically. Try switching your system theme.</li>
+    </ul>
+  </div>
+</header>
+
+<main class="screens">
+
+  <!-- ================= HOME ================= -->
+  <section class="screen">
+    <span class="mono">01 / Spaces</span>
+    <div class="phone">
+      <div class="scroll">
+        <div class="strip mono"><span class="live"></span>In range &middot; 192.168.0.12 &middot; No internet needed</div>
+        <div class="home-head">
+          <svg class="rings" viewBox="0 0 210 210" aria-hidden="true">
+            <circle class="r" cx="105" cy="105" r="24"/><circle class="r" cx="105" cy="105" r="50"/>
+            <circle class="r" cx="105" cy="105" r="76"/><circle class="r" cx="105" cy="105" r="102"/>
+            <circle class="pulse" cx="105" cy="105" r="102"/>
+            <circle cx="105" cy="105" r="4" fill="var(--ink)"/>
+            <circle cx="140" cy="68" r="3" fill="var(--signal)"/><circle cx="62" cy="128" r="3" fill="var(--signal)"/>
+            <circle cx="170" cy="140" r="3" fill="var(--ink-3)"/><circle cx="88" cy="44" r="3" fill="var(--ink-3)"/>
+            <circle cx="120" cy="170" r="3" fill="var(--signal)"/>
+          </svg>
+          <h2>Spaces<br><em>nearby</em></h2>
+          <span class="mono">4 spaces &middot; 53 people in range</span>
+        </div>
+
+        <div class="codebox">
+          <label for="code">Got a code? Type it to join a private space.</label>
+          <div class="code-row">
+            <div class="slots" id="code"><span class="slot">K</span><span class="slot">7</span><span class="slot">M</span><span class="slot caret"></span><span class="slot"></span><span class="slot"></span></div>
+            <button class="join">Join</button>
+          </div>
+        </div>
+
+        <div class="section-label mono"><span>Your spaces</span><span>2</span></div>
+        <ul class="index">
+          <li><button class="entry">
+            <span class="n">01</span>
+            <span><span class="name">Lab 4</span><span class="unread">3</span><span class="desc" style="display:block">Practical sessions and kit questions</span>
+              <span class="tag mono"><svg class="ic"><use href="#open"/></svg>Open</span></span>
+            <span class="here"><b><span class="live"></span>12</b><span class="mono">here</span></span>
+          </button></li>
+          <li><button class="entry">
+            <span class="n">02</span>
+            <span><span class="name">Hack night</span><span class="desc" style="display:block">Teams, snacks, demos at nine</span>
+              <span class="tag mono"><svg class="ic"><use href="#lock"/></svg>PIN</span></span>
+            <span class="here"><b><span class="live"></span>7</b><span class="mono">here</span></span>
+          </button></li>
+        </ul>
+
+        <div class="section-label mono"><span>Open nearby</span><span>2</span></div>
+        <ul class="index">
+          <li><button class="entry">
+            <span class="n">03</span>
+            <span><span class="name">Notices</span><span class="desc" style="display:block">Updates from the organisers</span>
+              <span class="tag mono"><svg class="ic"><use href="#horn"/></svg>Announcements</span></span>
+            <span class="here"><b><span class="live"></span>31</b><span class="mono">here</span></span>
+          </button></li>
+          <li><button class="entry">
+            <span class="n">04</span>
+            <span><span class="name">Book club</span><span class="desc" style="display:block">Chapter six, and who brings snacks</span>
+              <span class="tag mono"><svg class="ic"><use href="#ask"/></svg>Ask to join</span></span>
+            <span class="here"><b>3</b><span class="mono">here</span></span>
+          </button></li>
+        </ul>
+        <div style="height:16px"></div>
+      </div>
+      <div class="dock"><button class="btn-ink"><svg class="ic"><use href="#plus"/></svg>Start a space</button></div>
+    </div>
+  </section>
+
+  <!-- ================= CHAT ================= -->
+  <section class="screen">
+    <span class="mono">02 / Chat</span>
+    <div class="phone">
+      <div class="chat-head">
+        <button class="round" aria-label="Back to spaces"><svg class="ic"><use href="#back"/></svg></button>
+        <div class="t"><h3>Lab 4</h3><span class="mono"><span class="live"></span>12 here &middot; K7M2QX</span></div>
+        <button class="round" aria-label="People and rules"><svg class="ic"><use href="#users"/></svg></button>
+      </div>
+      <div class="scroll">
+        <div class="pinned"><span class="mono">Pinned</span><span>Kits go back in the blue crate by 5 pm. Thanks, everyone.</span></div>
+        <div class="thread">
+          <div class="sys mono">Today &middot; 2:04 pm</div>
+          <div class="m"><span class="av">A</span><div><div class="who"><b>Ada</b><span class="mono role">Owner</span><span class="mono">2:04</span></div><p>Is the projector working on your side?</p></div></div>
+          <div class="m"><span class="av">B</span><div><div class="who"><b>Ben</b><span class="mono">2:05</span></div><p>Flickering a bit. Probably the cable.</p></div></div>
+          <div class="m cont"><span class="av">B</span><div><p>The spare one is in drawer three.</p></div></div>
+          <div class="mine"><p>Swapping it now, give me a minute.</p><span class="mono">Seen by Ada, Ben and 1 more</span></div>
+          <div class="sys mono">Chidi joined</div>
+          <div class="m"><span class="av">C</span><div><div class="who"><b>Chidi</b><span class="mono role">Mod</span><span class="mono">2:09</span></div><p>Thanks. We start at 2:15 sharp.</p></div></div>
+        </div>
+      </div>
+      <div class="slow mono"><span>Slow mode &middot; 10 s</span><span>Ready in 6 s</span></div>
+      <div class="quick" aria-label="Quick replies"><button>On my way</button><button>Running late</button><button>Done</button><button>Need a hand</button></div>
+      <div class="composer">
+        <input class="field" placeholder="Message Lab 4" aria-label="Message">
+        <button class="send" aria-label="Send available in 6 seconds" disabled>
+          <svg class="ring" viewBox="0 0 52 52"><circle cx="26" cy="26" r="24" stroke="var(--rule)"/><circle cx="26" cy="26" r="24" stroke="var(--signal)" stroke-dasharray="150.8" stroke-dashoffset="60" stroke-linecap="round"/></svg>
+          <span class="num">6</span>
+        </button>
+      </div>
+    </div>
+  </section>
+
+  <!-- ================= RULES ================= -->
+  <section class="screen">
+    <span class="mono">03 / Space rules (owner)</span>
+    <div class="phone">
+      <div class="rules-head"><button class="round" aria-label="Back to chat"><svg class="ic"><use href="#back"/></svg></button><span class="mono" style="color:var(--ink-3)">You own this space</span></div>
+      <div class="scroll">
+        <div class="rules-title"><h3>Rules for<br><em>Lab 4</em></h3><p>Changes apply to everyone the moment you save.</p></div>
+
+        <div class="block">
+          <span class="mono">01 &middot; Access</span>
+          <div class="set"><div class="l">Who can join</div><div class="h">Anyone, people with a PIN, or only those you approve.</div>
+            <div class="seg"><button aria-pressed="true">Anyone</button><button aria-pressed="false">With PIN</button><button aria-pressed="false">I approve</button></div></div>
+          <div class="set row"><div><div class="l">Show in Spaces nearby</div><div class="h">Off means only people with the code find it.</div></div><button class="sw-t" role="switch" aria-checked="true" aria-label="Show in Spaces nearby"></button></div>
+        </div>
+
+        <div class="block">
+          <span class="mono">02 &middot; Conversation</span>
+          <div class="set"><div class="l">Who can post</div><div class="h">Pick Moderators to turn this into an announcement space.</div>
+            <div class="seg"><button aria-pressed="true">Everyone</button><button aria-pressed="false">Moderators</button></div></div>
+          <div class="set"><div class="l">Slow mode</div><div class="h">How long members wait between messages.</div>
+            <div class="scale"><button aria-pressed="false">Off</button><button aria-pressed="false">5 s</button><button aria-pressed="true">10 s</button><button aria-pressed="false">30 s</button><button aria-pressed="false">1 min</button></div></div>
+          <div class="set row"><div><div class="l">Read receipts</div><div class="h">Show who has seen each message.</div></div><button class="sw-t" role="switch" aria-checked="true" aria-label="Read receipts"></button></div>
+        </div>
+
+        <div class="block">
+          <span class="mono">03 &middot; Quick replies</span>
+          <div class="set" style="border:0"><div class="row"><div class="l">One-tap replies</div><span class="mono count">4 / 12</span></div><div class="h">Shown above the keyboard for everyone in the space.</div>
+            <ul class="replies">
+              <li><svg class="ic grip"><use href="#grip"/></svg><span>On my way</span><button aria-label="Remove On my way"><svg class="ic"><use href="#x"/></svg></button></li>
+              <li><svg class="ic grip"><use href="#grip"/></svg><span>Running late</span><button aria-label="Remove Running late"><svg class="ic"><use href="#x"/></svg></button></li>
+              <li><svg class="ic grip"><use href="#grip"/></svg><span>Done</span><button aria-label="Remove Done"><svg class="ic"><use href="#x"/></svg></button></li>
+              <li><svg class="ic grip"><use href="#grip"/></svg><span>Need a hand</span><button aria-label="Remove Need a hand"><svg class="ic"><use href="#x"/></svg></button></li>
+              <li class="add"><svg class="ic"><use href="#plus"/></svg>Add a reply</li>
+            </ul></div>
+        </div>
+        <button class="danger"><svg class="ic"><use href="#trash"/></svg>Close this space for everyone</button>
+        <div style="height:12px"></div>
+      </div>
+      <div class="dock"><button class="btn-ink">Save rules</button></div>
+    </div>
+  </section>
+
+</main>
+</body>
+</html>

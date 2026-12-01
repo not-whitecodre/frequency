@@ -114,6 +114,7 @@ test('reconnecting restores memberships and replaces the stale socket', () => {
   say(hub, ann, code, 'm1', 'hello world');
   const again = hello(hub, 'Ann', 'dev-Ann'); // same device, new socket
   assert.equal(ann.closed, true);
+  assert.deepEqual(again.last('ready').mine, [code]);
   const joined = again.last('joined');
   assert.equal(joined.space.code, code);
   assert.equal(joined.history.length, 1);
