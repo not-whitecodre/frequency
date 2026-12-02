@@ -584,3 +584,50 @@ html[data-nav="back"]::view-transition-new(root) { animation-name: vt-in-left; }
   *, *::before, *::after { animation: none !important; transition: none !important; }
   ::view-transition-group(*), ::view-transition-old(*), ::view-transition-new(*) { animation: none !important; }
 }
+
+/* ---------- replies, edits, reactions ---------- */
+
+.bubble.gone { background: transparent; box-shadow: inset 0 0 0 1.5px var(--line); color: var(--text-3); font-style: italic; font-size: 14px; }
+.mine .bubble.gone { background: transparent; color: var(--text-3); }
+.mine .bubble.gone .time { color: var(--text-3); }
+
+.qt {
+  display: grid; gap: 1px; margin: 0 0 6px; padding: 6px 10px; border-radius: 12px; cursor: pointer; text-align: left;
+  background: color-mix(in srgb, var(--text) 8%, transparent);
+  box-shadow: inset 3px 0 0 hsl(var(--hue, 200) 80% var(--name-l));
+}
+.qt b { font-size: 12.5px; font-weight: 700; color: hsl(var(--hue, 200) 80% var(--name-l)); }
+.mine .qt { background: color-mix(in srgb, var(--zap-ink) 10%, transparent); box-shadow: inset 3px 0 0 color-mix(in srgb, var(--zap-ink) 55%, transparent); }
+.mine .qt b { color: var(--zap-ink); }
+.qx { font-size: 13.5px; line-height: 1.3; opacity: .85; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+.qx.gone { font-style: italic; opacity: .6; }
+
+.bubble.armed { box-shadow: 0 0 0 2px var(--zap); }
+.bubble { transition: transform .22s cubic-bezier(.2, .8, .2, 1); }
+.m.flash .bubble, .mine.flash .bubble { animation: flash 1.4s ease; }
+@keyframes flash { 0%, 55% { box-shadow: 0 0 0 3px var(--zap); } 100% { box-shadow: 0 0 0 3px transparent; } }
+
+.reacts { display: flex; flex-wrap: wrap; gap: 4px; margin-top: -2px; }
+.m .reacts { grid-column: 2; }
+.mine .reacts { justify-content: flex-end; }
+.react {
+  display: inline-flex; align-items: center; gap: 5px; min-height: 32px; padding: 0 10px; border-radius: 999px;
+  background: var(--card); box-shadow: inset 0 0 0 1.5px var(--line); font-size: 14px;
+}
+.react .n { font: 500 12px var(--mono); color: var(--text-2); }
+.react.mine { background: color-mix(in srgb, var(--zap) 22%, var(--card)); box-shadow: inset 0 0 0 1.5px var(--zap); }
+.react:active { transform: scale(.94); }
+
+.react-bar { display: flex; justify-content: space-between; gap: 4px; padding: 4px; margin-bottom: 8px; border-radius: 999px; background: var(--card); }
+.react-pick { width: 46px; height: 46px; border-radius: 50%; font-size: 24px; display: grid; place-items: center; }
+.react-pick.mine { background: color-mix(in srgb, var(--zap) 28%, transparent); box-shadow: inset 0 0 0 2px var(--zap); }
+.react-pick:active { transform: scale(.88); }
+
+.ctx-bar { display: flex; align-items: center; gap: 10px; margin: 6px 12px 0; padding: 6px 6px 6px 14px; border-radius: var(--r-md); background: var(--card); box-shadow: inset 3px 0 0 var(--zap); }
+.ctx-bar .ic { width: 18px; height: 18px; color: var(--zap); flex: none; }
+.ctx-text { flex: 1; min-width: 0; display: grid; font-size: 13px; color: var(--text-2); }
+.ctx-text b { color: var(--text); font-weight: 650; }
+.ctx-bar .round { width: 40px; height: 40px; background: transparent; }
+.ctx-bar .round .ic { color: var(--text-2); }
+.ctx-bar[hidden] { display: none; }
+@media (prefers-reduced-motion: reduce) { .bubble { transition: none; } .m.flash .bubble, .mine.flash .bubble { animation: none; box-shadow: 0 0 0 3px var(--zap); } }

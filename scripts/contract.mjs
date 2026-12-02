@@ -76,6 +76,28 @@ try {
   const receipt = await until(find(a, 'receipts'), 'receipt');
   check('read receipts', receipt.items[0].seenBy[0] === 'Ben');
 
+  // Replies, edits, reactions and deletes.
+  const m1 = `m-${t0}`;
+  send(b, { t: 'msg.send', space: space.code, id: `r-${t0}`, text: 'Yes, it is', replyTo: m1 });
+  const reply = await until(find(a, 'msg', (f) => f.msg.id === `r-${t0}`), 'reply delivered');
+  check('replies carry a quote', reply.msg.replyTo?.id === m1 && reply.msg.replyTo.text === 'Is the projector working?');
+
+  send(a, { t: 'msg.edit', space: space.code, id: m1, text: 'Is the projector on?' });
+  const edited = await until(find(b, 'edited'), 'edit delivered');
+  check('edits reach everyone', edited.id === m1 && edited.text === 'Is the projector on?' && edited.edited > 0);
+
+  send(b, { t: 'msg.react', space: space.code, id: m1, emoji: '👍' });
+  const reacted = await until(find(a, 'reacted'), 'reaction delivered');
+  check('reactions reach everyone', (reacted.react['👍'] ?? []).length === 1);
+
+  send(b, { t: 'msg.edit', space: space.code, id: m1, text: 'not mine' });
+  await until(find(b, 'error', (f) => f.code === 'forbidden'), 'edit of someone else refused');
+  check("nobody can edit someone else's message", true);
+
+  send(a, { t: 'msg.delete', space: space.code, id: m1 });
+  const deleted = await until(find(b, 'deleted'), 'delete delivered');
+  check('deletes reach everyone', deleted.id === m1 && deleted.by === 'author');
+
   const closed = new Promise((r) => b.once('close', r));
   b.send('x'.repeat(20 * 1024));
   await Promise.race([closed, new Promise((_, rej) => setTimeout(() => rej(new Error('oversized frame not rejected')), 4000))]);

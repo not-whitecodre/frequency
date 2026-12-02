@@ -11,6 +11,9 @@ import { DEFAULT_ONLINE_URL } from './config.js';
 
 const RANK = { member: 0, moderator: 1, owner: 2 };
 const HISTORY_CAP = 300;
+// The reactions people can use. Must match REACTIONS in server/hub.js (a test checks this).
+const REACTIONS = ['👍', '❤️', '😂', '😮', '😢', '🙏'];
+const QUOTE_LEN = 120;
 
 const store = {
   get(k) {
@@ -58,7 +61,9 @@ const S = {
   spaces: new Map(), // code -> { info, you, members, history, pinned, pending }
   waiting: new Map(loadJSON(keyFor('waiting', initialMode), [])), // code -> space name (awaiting approval)
   unread: new Map(),
-  outbox: new Map(), // id -> { id, space, text, at, state: sending|waiting|failed, reason }
+  outbox: new Map(), // id -> { id, space, text, at, state: sending|waiting|failed, reason, quote? }
+  replying: new Map(), // space code -> the message being replied to { id, uid, name, text }
+  editing: new Map(), // space code -> the message being edited { id, text }
   lastPost: new Map(), // code -> local ms of my last post (for slow mode)
   seenSent: new Set(),
   drafts: new Map(),
@@ -124,6 +129,7 @@ const ERR = {
   bad_name: 'That name is too short.',
   empty: 'Write something first.',
   unknown_message: 'That message is gone.',
+  bad_reaction: "That reaction isn't available.",
   no_member: "That person isn't in the space any more.",
   no_request: 'That request was already handled.',
   bad_duration: "That mute length isn't allowed.",
@@ -169,7 +175,7 @@ function onFrame(f) {
       setTimeout(() => {
         for (const code of S.waiting.keys()) net.send({ t: 'space.join', space: code });
         for (const m of S.outbox.values()) {
-          if (m.state === 'sending') net.send({ t: 'msg.send', space: m.space, id: m.id, text: m.text });
+          if (m.state === 'sending') net.send({ t: 'msg.send', space: m.space, id: m.id, text: m.text, ...(m.quote ? { replyTo: m.quote.id } : {}) });
         }
       }, 0);
       break;
@@ -279,6 +285,7 @@ function onFrame(f) {
           text,
           quick: target.info.rules.quick.includes(text),
           ts: f.ts,
+          ...(out.quote ? { replyTo: out.quote } : {}),
         });
       }
       break;
@@ -300,10 +307,48 @@ function onFrame(f) {
       if (sp) sp.pinned = f.id;
       break;
 
-    case 'removed':
+    case 'edited':
       if (sp) {
-        sp.history = sp.history.filter((m) => m.id !== f.id);
+        const m = sp.history.find((x) => x.id === f.id);
+        if (m) {
+          m.text = f.text;
+          m.edited = f.edited;
+          m.quick = sp.info.rules.quick.includes(f.text);
+        }
+        for (const r of sp.history) if (r.replyTo?.id === f.id) r.replyTo.text = f.text.slice(0, QUOTE_LEN);
+        if (S.replying.get(f.space)?.id === f.id) S.replying.get(f.space).text = f.text.slice(0, QUOTE_LEN);
+      }
+      break;
+
+    case 'deleted':
+      if (sp) {
+        const m = sp.history.find((x) => x.id === f.id);
+        if (m) {
+          m.deleted = f.by;
+          m.text = '';
+          m.quick = false;
+          delete m.edited;
+          delete m.react;
+          delete m.replyTo;
+          delete m.seenBy;
+        }
+        for (const r of sp.history) if (r.replyTo?.id === f.id) r.replyTo.text = '';
         if (sp.pinned === f.id) sp.pinned = null;
+        if (S.replying.get(f.space)?.id === f.id) S.replying.delete(f.space);
+        if (S.editing.get(f.space)?.id === f.id) {
+          composers.get(f.space)?.cancel();
+          toast('That message was deleted.');
+        }
+      }
+      break;
+
+    case 'reacted':
+      if (sp) {
+        const m = sp.history.find((x) => x.id === f.id);
+        if (m) {
+          if (f.react && Object.keys(f.react).length) m.react = f.react;
+          else delete m.react;
+        }
       }
       break;
 
@@ -333,7 +378,7 @@ function onError(f) {
       setTimeout(() => {
         if (!S.outbox.has(out.id)) return;
         out.state = 'sending';
-        net.send({ t: 'msg.send', space: out.space, id: out.id, text: out.text });
+        net.send({ t: 'msg.send', space: out.space, id: out.id, text: out.text, ...(out.quote ? { replyTo: out.quote.id } : {}) });
         schedule();
       }, f.retryAfterMs + 60);
     } else {
@@ -399,10 +444,33 @@ function sendText(code, raw) {
   const text = clean(raw, sp?.info.rules.maxLen ?? 1000);
   if (!sp || !text) return;
   const id = newId();
-  S.outbox.set(id, { id, space: code, text, at: Date.now(), state: 'sending' });
+  // If a reply is in progress, this message answers it, then the reply context is done.
+  const quote = S.replying.get(code) ?? null;
+  S.replying.delete(code);
+  S.outbox.set(id, { id, space: code, text, at: Date.now(), state: 'sending', ...(quote ? { quote } : {}) });
   S.lastPost.set(code, Date.now());
-  net.send({ t: 'msg.send', space: code, id, text });
+  net.send({ t: 'msg.send', space: code, id, text, ...(quote ? { replyTo: quote.id } : {}) });
   schedule();
+}
+
+// ---- reply / edit / delete / react -----------------------------------------
+
+const composers = new Map(); // space code -> { reply(m), edit(m), cancel() } for the open composer
+
+const quoteOf = (m) => ({ id: m.id, uid: m.from.uid, name: m.from.name, text: m.text.slice(0, QUOTE_LEN) });
+
+function reactTo(code, id, emoji) {
+  if (!requireOnline()) return;
+  net.send({ t: 'msg.react', space: code, id, emoji });
+  tap();
+}
+
+function jumpTo(id) {
+  const el = document.querySelector(`.thread [data-id="${CSS.escape(id)}"]`);
+  if (!el) return toast('That message is no longer here.');
+  el.scrollIntoView({ block: 'center', behavior: reducedMotion() ? 'auto' : 'smooth' });
+  el.classList.add('flash');
+  setTimeout(() => el.classList.remove('flash'), 1500);
 }
 
 function slowWait(sp, code) {
@@ -943,28 +1011,50 @@ async function openInvite(sp, { hosting = false } = {}) {
 function messageSheet(sp, m) {
   const code = sp.info.code;
   const mod = isMod(sp);
+  const own = m.from.uid === S.me?.uid;
   const pinned = sp.pinned === m.id;
+  const muted = !mod && sp.you.muted;
+  const canPost = mod || (sp.info.rules.post !== 'mods' && !sp.you.muted);
+  const mine = Object.keys(m.react ?? {}).find((e) => m.react[e].includes(S.me?.uid));
   sheet('Message options', (close) =>
     h('div', { class: 'sheet-body' },
-      h('div', { class: 'quote' }, h('div', { class: 'quote-head' }, h('b', {}, m.from.name), h('span', {}, clock(m.ts))), h('p', {}, m.text)),
+      !muted && h('div', { class: 'react-bar', role: 'group', 'aria-label': 'React to this message' }, REACTIONS.map((e) => h('button', {
+        class: `react-pick${e === mine ? ' mine' : ''}`,
+        type: 'button',
+        'aria-label': `React ${e}${e === mine ? ' (remove)' : ''}`,
+        'aria-pressed': e === mine ? 'true' : 'false',
+        onclick: () => {
+          close();
+          reactTo(code, m.id, e);
+        },
+      }, e))),
+      h('div', { class: 'quote' }, h('div', { class: 'quote-head' }, h('b', {}, m.from.name), h('span', {}, `${m.edited ? 'edited · ' : ''}${clock(m.ts)}`)), h('p', {}, m.text)),
       m.seenBy?.length > 0 && h('p', { class: 'sheet-note' }, `Seen by ${m.seenBy.join(', ')}${m.seenCount > m.seenBy.length ? ` and ${m.seenCount - m.seenBy.length} more` : ''}.`),
       h('div', { class: 'menu' },
+        canPost && menuItem('reply', 'Reply', () => {
+          close();
+          composers.get(code)?.reply(m);
+        }),
         menuItem('copy', 'Copy text', async () => {
           close();
           toast((await copyText(m.text)) ? 'Copied.' : "Couldn't copy on this device.");
+        }),
+        own && canPost && menuItem('edit', 'Edit', () => {
+          close();
+          composers.get(code)?.edit(m);
         }),
         mod && menuItem('pin', pinned ? 'Unpin' : 'Pin to the top', () => {
           close();
           net.send({ t: 'mod.pin', space: code, id: pinned ? null : m.id });
         }),
-        mod && menuItem('trash', 'Remove for everyone', () => {
+        (own || mod) && menuItem('trash', own ? 'Delete' : 'Remove for everyone', () => {
           close();
           confirmSheet({
-            title: 'Remove this message?',
-            body: 'It disappears for everyone in the space.',
-            action: 'Remove',
+            title: own ? 'Delete this message?' : 'Remove this message?',
+            body: 'It’s deleted for everyone in the space.',
+            action: own ? 'Delete' : 'Remove',
             danger: true,
-            onConfirm: () => net.send({ t: 'mod.remove', space: code, id: m.id }),
+            onConfirm: () => (requireOnline() ? net.send({ t: 'msg.delete', space: code, id: m.id }) : null),
           });
         }, 'danger'))));
 }
@@ -1249,6 +1339,51 @@ function chatView(r) {
     stick = nearBottom();
   }, { passive: true });
 
+  // Swipe a message to the right to reply to it (the sheet's Reply does the same, for anyone who
+  // doesn't swipe). A direction lock keeps this from fighting with scrolling.
+  let swipe = null;
+  const ARM = 56;
+  thread.addEventListener('touchstart', (e) => {
+    const bubble = e.target.closest?.('.bubble:not(.gone):not(.pending)');
+    const row = bubble?.closest('[data-id]');
+    if (!bubble || !row || e.touches.length !== 1) return;
+    swipe = { bubble, row, x: e.touches[0].clientX, y: e.touches[0].clientY, dx: 0, lock: null, armed: false };
+  }, { passive: true });
+  thread.addEventListener('touchmove', (e) => {
+    if (!swipe) return;
+    const t = e.touches[0];
+    const dx = t.clientX - swipe.x;
+    const dy = t.clientY - swipe.y;
+    if (!swipe.lock && (Math.abs(dx) > 10 || Math.abs(dy) > 10)) swipe.lock = dx > 0 && Math.abs(dx) > Math.abs(dy) * 1.4 ? 'x' : 'y';
+    if (swipe.lock !== 'x') return;
+    e.preventDefault();
+    swipe.dx = Math.max(0, Math.min(dx, 84));
+    swipe.bubble.style.transition = 'none';
+    swipe.bubble.style.transform = `translateX(${swipe.dx * 0.8}px)`;
+    const armed = swipe.dx >= ARM;
+    if (armed !== swipe.armed) {
+      swipe.armed = armed;
+      swipe.bubble.classList.toggle('armed', armed);
+      if (armed) buzz();
+    }
+  }, { passive: false });
+  const endSwipe = () => {
+    if (!swipe) return;
+    const done = swipe;
+    swipe = null;
+    done.bubble.style.transition = '';
+    done.bubble.style.transform = '';
+    done.bubble.classList.remove('armed');
+    if (done.lock === 'x') {
+      swipedAt = Date.now();
+      const msg = S.spaces.get(code)?.history.find((m) => m.id === done.row.dataset.id);
+      const sp = S.spaces.get(code);
+      if (done.armed && msg && !msg.deleted && sp && (isMod(sp) || (sp.info.rules.post !== 'mods' && !sp.you.muted))) composers.get(code)?.reply(msg);
+    }
+  };
+  thread.addEventListener('touchend', endSwipe, { passive: true });
+  thread.addEventListener('touchcancel', endSwipe, { passive: true });
+
   function update() {
     const sp = S.spaces.get(code);
     if (!sp) return;
@@ -1344,7 +1479,7 @@ function renderThread(sp, code, fresh, cache) {
   const me = S.me?.uid;
   const items = [
     ...sp.history,
-    ...[...S.outbox.values()].filter((o) => o.space === code).map((o) => ({ id: o.id, from: { uid: me, name: S.name }, text: o.text, ts: o.at, local: o })),
+    ...[...S.outbox.values()].filter((o) => o.space === code).map((o) => ({ id: o.id, from: { uid: me, name: S.name }, text: o.text, ts: o.at, local: o, replyTo: o.quote })),
   ];
   if (!items.length) {
     cache.clear();
@@ -1394,31 +1529,90 @@ function renderThread(sp, code, fresh, cache) {
     const pinned = sp.pinned === m.id;
     const cls = (base) => `${base}${cont ? ' cont' : ''}${pinned ? ' is-pinned' : ''}`;
 
-    if (m.from.uid === me) {
+    const sig = [m.text, m.ts, cont, pinned, m.edited ?? 0, m.deleted ?? '', m.replyTo ? [m.replyTo.name, m.replyTo.text] : '', m.react ? JSON.stringify(m.react) : '', me];
+
+    if (m.deleted) {
+      // A deleted message stays as a quiet marker so replies to it and the flow still make sense.
+      const who = m.from.uid === me;
+      put(m.id, JSON.stringify(['gone', ...sig, who]), cls(who ? 'mine' : 'm'), () => [
+        !who && avatar(m.from.name, m.from.uid),
+        h('div', { class: 'bubble gone' }, h('span', { class: 'tx' }, m.deleted === 'mod' ? 'Removed by a moderator' : 'This message was deleted'), h('span', { class: 'time' }, clock(m.ts))),
+      ]);
+    } else if (m.from.uid === me) {
       const showStatus = Boolean(m.local) || i === lastMine;
       const statusKey = !showStatus ? '' : m.local ? `${m.local.state}|${m.local.reason}|${S.conn}` : `${sp.info.rules.acks}|${(m.seenBy ?? []).join(',')}|${m.seenCount ?? 0}`;
-      put(m.id, JSON.stringify(['me', m.text, m.ts, cont, pinned, Boolean(m.local), statusKey]), cls('mine'), () => [
+      put(m.id, JSON.stringify(['me', ...sig, Boolean(m.local), statusKey]), cls('mine'), () => [
         h('button', {
           class: `bubble${m.local?.state === 'failed' ? ' failed' : ''}${m.local ? ' pending' : ''}`,
           type: 'button',
-          onclick: () => (m.local ? m.local.state === 'failed' && outboxSheet(m.local) : messageSheet(live(), m)),
-        }, h('span', { class: 'tx' }, m.text), !m.local && h('span', { class: 'time' }, clock(m.ts))),
+          onclick: () => (m.local ? m.local.state === 'failed' && outboxSheet(m.local) : tapBubble(() => messageSheet(live(), m))),
+        }, quoteBlock(m), h('span', { class: 'tx' }, m.text), !m.local && h('span', { class: 'time' }, `${m.edited ? 'edited · ' : ''}${clock(m.ts)}`)),
+        !m.local && reactionRow(code, m),
         showStatus && mineStatus(sp, m),
       ]);
     } else {
-      put(m.id, JSON.stringify(['them', m.text, m.ts, cont, pinned, m.from.name, m.from.role]), cls('m'), () => [
+      put(m.id, JSON.stringify(['them', ...sig, m.from.name, m.from.role]), cls('m'), () => [
         avatar(m.from.name, m.from.uid),
-        h('button', { class: 'bubble', type: 'button', onclick: () => messageSheet(live(), m) },
+        h('button', { class: 'bubble', type: 'button', onclick: () => tapBubble(() => messageSheet(live(), m)) },
           !cont && h('span', { class: 'n', style: { '--hue': hue(m.from.uid) } }, m.from.name,
             m.from.role !== 'member' && h('span', { class: 'role' }, m.from.role === 'owner' ? 'Owner' : 'Mod')),
+          quoteBlock(m),
           h('span', { class: 'tx' }, m.text),
-          h('span', { class: 'time' }, clock(m.ts))),
+          h('span', { class: 'time' }, `${m.edited ? 'edited · ' : ''}${clock(m.ts)}`)),
+        reactionRow(code, m),
       ]);
     }
     prev = m;
   });
   for (const key of cache.keys()) if (!used.has(key)) cache.delete(key);
   return out;
+}
+
+// The quoted message at the top of a reply. Tapping it scrolls to the original.
+function quoteBlock(m) {
+  const q = m.replyTo;
+  if (!q) return null;
+  return h('span', {
+    class: 'qt',
+    role: 'link',
+    tabindex: '0',
+    style: { '--hue': hue(q.uid) },
+    'aria-label': `In reply to ${q.name}: ${q.text || 'a deleted message'}. Jump to it`,
+    onclick: (e) => {
+      e.stopPropagation();
+      jumpTo(q.id);
+    },
+    onkeydown: (e) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        e.stopPropagation();
+        jumpTo(q.id);
+      }
+    },
+  }, h('b', {}, q.name), h('span', { class: q.text ? 'qx' : 'qx gone' }, q.text || 'Message deleted'));
+}
+
+// Reaction chips under a bubble: emoji and count; yours is highlighted, tap to add or remove.
+function reactionRow(code, m) {
+  const entries = Object.entries(m.react ?? {}).filter(([, who]) => who.length);
+  if (!entries.length) return null;
+  const me = S.me?.uid;
+  return h('div', { class: 'reacts' }, entries.map(([emoji, who]) => {
+    const mine = who.includes(me);
+    return h('button', {
+      class: `react${mine ? ' mine' : ''}`,
+      type: 'button',
+      'aria-pressed': mine ? 'true' : 'false',
+      'aria-label': `${emoji} ${who.length}${mine ? ', including you. Tap to remove' : '. Tap to add yours'}`,
+      onclick: () => reactTo(code, m.id, emoji),
+    }, h('span', {}, emoji), h('span', { class: 'n' }, who.length));
+  }));
+}
+
+// A tap that ends a swipe must not also open the message sheet.
+let swipedAt = 0;
+function tapBubble(open) {
+  if (Date.now() - swipedAt > 350) open();
 }
 
 function mineStatus(sp, m) {
@@ -1441,7 +1635,7 @@ function mineStatus(sp, m) {
 function markSeen(sp, code) {
   if (!sp.info.rules.acks || document.visibilityState !== 'visible' || S.conn !== 'online') return;
   const ids = sp.history
-    .filter((m) => m.from.uid !== S.me?.uid && !S.seenSent.has(`${code}:${m.id}`))
+    .filter((m) => !m.deleted && m.from.uid !== S.me?.uid && !S.seenSent.has(`${code}:${m.id}`))
     .slice(-50)
     .map((m) => m.id);
   if (!ids.length) return;
@@ -1455,7 +1649,7 @@ function buildBottom(sp, code, mode, onSent = () => {}) {
 
   const rules = sp.info.rules;
   const ta = h('textarea', { class: 'field', rows: 1, placeholder: `Message ${sp.info.name}`, 'aria-label': `Message ${sp.info.name}`, maxlength: rules.maxLen, enterkeyhint: 'send' });
-  ta.value = S.drafts.get(code) ?? '';
+  ta.value = S.editing.get(code)?.text ?? S.drafts.get(code) ?? '';
   // preventDefault on pointerdown keeps focus in the textarea, so the keyboard stays open.
   const sendBtn = h('button', { class: 'send', type: 'submit', onpointerdown: (e) => e.preventDefault() });
   const counter = h('span', { class: 'counter', 'aria-live': 'polite' });
@@ -1468,14 +1662,71 @@ function buildBottom(sp, code, mode, onSent = () => {}) {
   const refresh = () => {
     const wait = slowWait(sp, code);
     const secs = Math.ceil(wait / 1000);
-    sendBtn.disabled = !ta.value.trim() || wait > 0;
-    sendBtn.replaceChildren(wait > 0 ? h('span', { class: 'secs' }, secs) : icon('send'));
-    sendBtn.setAttribute('aria-label', wait > 0 ? `You can send in ${secs} seconds` : 'Send');
+    const editing = S.editing.has(code);
+    const blocked = wait > 0 && !editing; // slow mode limits new messages, not fixing a typo
+    sendBtn.disabled = !ta.value.trim() || blocked;
+    sendBtn.replaceChildren(blocked ? h('span', { class: 'secs' }, secs) : icon(editing ? 'check' : 'send'));
+    sendBtn.setAttribute('aria-label', blocked ? `You can send in ${secs} seconds` : editing ? 'Save the edit' : 'Send');
+    paintContext();
     const left = rules.maxLen - ta.value.length;
     counter.textContent = left <= 30 ? `${left}` : '';
     counter.className = `counter${left <= 0 ? ' over' : ''}`;
   };
+  const ctxBar = h('div', { class: 'ctx-bar', hidden: true });
+  let ctxKey = '';
+  function paintContext() {
+    const ed = S.editing.get(code);
+    const re = S.replying.get(code);
+    const key = ed ? `e|${ed.id}` : re ? `r|${re.id}|${re.text}` : '';
+    if (key === ctxKey) return;
+    ctxKey = key;
+    ctxBar.hidden = !key;
+    if (!key) return ctxBar.replaceChildren();
+    ctxBar.replaceChildren(
+      icon(ed ? 'edit' : 'reply'),
+      h('span', { class: 'ctx-text' }, h('b', {}, ed ? 'Editing your message' : `Replying to ${re.name}`), h('span', { class: 'clip' }, ed ? ed.text : re.text || 'Message deleted')),
+      h('button', { class: 'round', type: 'button', 'aria-label': ed ? 'Cancel editing' : 'Cancel reply', onpointerdown: (e) => e.preventDefault(), onclick: cancelContext }, icon('x')),
+    );
+  }
+  // Ends a reply or an edit and puts the draft you were writing back.
+  function cancelContext() {
+    S.editing.delete(code);
+    S.replying.delete(code);
+    ta.value = S.drafts.get(code) ?? '';
+    grow();
+    refresh();
+  }
+  composers.set(code, {
+    reply(m) {
+      if (S.editing.delete(code)) ta.value = S.drafts.get(code) ?? ''; // leaving an edit restores your draft
+      S.replying.set(code, quoteOf(m));
+      grow();
+      refresh();
+      ta.focus({ preventScroll: true });
+    },
+    edit(m) {
+      S.replying.delete(code);
+      S.editing.set(code, { id: m.id, text: m.text });
+      ta.value = m.text;
+      grow();
+      refresh();
+      ta.focus({ preventScroll: true });
+    },
+    cancel: cancelContext,
+  });
+
   const submit = () => {
+    const editing = S.editing.get(code);
+    if (editing) {
+      const text = clean(ta.value, rules.maxLen);
+      if (!text) return;
+      if (text !== editing.text) {
+        if (!requireOnline()) return;
+        net.send({ t: 'msg.edit', space: code, id: editing.id, text });
+      }
+      tap();
+      return cancelContext();
+    }
     if (slowWait(sp, code) > 0 || !ta.value.trim()) return;
     sendText(code, ta.value);
     ta.value = '';
@@ -1489,10 +1740,12 @@ function buildBottom(sp, code, mode, onSent = () => {}) {
     if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
       e.preventDefault();
       submit();
+    } else if (e.key === 'Escape' && (S.editing.has(code) || S.replying.has(code))) {
+      cancelContext();
     }
   });
   ta.addEventListener('input', () => {
-    S.drafts.set(code, ta.value);
+    if (!S.editing.has(code)) S.drafts.set(code, ta.value); // an edit is not a draft
     grow();
     refresh();
   });
@@ -1505,6 +1758,7 @@ function buildBottom(sp, code, mode, onSent = () => {}) {
       onclick: () => {
         const wait = slowWait(sp, code);
         if (wait > 0) return toast(`Slow mode: you can send in ${Math.ceil(wait / 1000)} s.`);
+        if (S.editing.has(code)) return toast('Finish or cancel your edit first.');
         sendText(code, q);
         refresh();
         tap();
@@ -1521,7 +1775,7 @@ function buildBottom(sp, code, mode, onSent = () => {}) {
     },
   }, h('div', { class: 'field-wrap' }, ta, counter), sendBtn);
 
-  return { nodes: [slowNote, quick, form].filter(Boolean), refresh };
+  return { nodes: [slowNote, quick, ctxBar, form].filter(Boolean), refresh };
 }
 
 function waitingView(code) {
