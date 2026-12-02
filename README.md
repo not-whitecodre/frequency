@@ -38,7 +38,7 @@ The app in `android-host/` runs the whole server on the phone and opens straight
 1. Connect the phone to the router (or turn on its hotspot).
 2. Open **Frequency**. Tap **Invite people** to show the QR code and address.
 3. Keep the phone charged. A notification shows while it's hosting, and the app keeps running with the screen off.
-4. On phones that stop background apps aggressively (Xiaomi, Oppo, Huawei and others), turn off battery optimisation for Frequency, or the host can be stopped when the screen is off.
+4. The first time it hosts, the app asks to run without battery limits, because phones that stop background apps aggressively (Xiaomi, Oppo, Huawei and others) can otherwise stop the host when the screen is off. On Xiaomi, Redmi and Poco it also links to the autostart switch. If you said "Not now", the **Hosting** sheet has a **Keep hosting running** link.
 
 The app has a **Local / Online** switch. Local means this phone hosts on the Wi-Fi. Online connects the same screens to an online server you enter once, and stops hosting. Each server keeps its own identity.
 
@@ -73,7 +73,7 @@ PORT=8080 HOST_IP=192.168.0.12 npm start
 
 ### Online server
 
-Run the Docker image on any host that gives you HTTPS and a persistent disk. Full steps, settings and a Fly.io example are in [DEPLOY.md](DEPLOY.md).
+Deploy it free on Cloudflare (`npm run cf:deploy`), or run the Docker image on any host that gives you HTTPS and a persistent disk. Full steps are in [DEPLOY.md](DEPLOY.md).
 
 ### Keep the address stable
 
@@ -115,5 +115,9 @@ cd android-host/android
 ANDROID_HOME=~/Android/Sdk JAVA_HOME=/path/to/jdk-21 ./gradlew assembleDebug
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
+
+#### Release build
+
+`./gradlew assembleRelease` makes a smaller, minified, signed APK (about 5 MB, against 16 MB for debug). Signing reads `~/.android/frequency-signing.properties` (`storeFile`, `storePassword`, `keyAlias`, `keyPassword`), which stays outside the repo. Without that file the release APK is unsigned. **Back up the keystore and its passwords**: an app can only be updated by a build signed with the same key, and a debug build can't be installed over a release build (uninstall first).
 
 Fonts: [Bricolage Grotesque](https://github.com/ateliertriay/bricolage) and [DM Mono](https://github.com/googlefonts/dm-mono), both under the SIL Open Font License.

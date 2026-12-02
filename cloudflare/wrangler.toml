@@ -1,0 +1,24 @@
+# Frequency on Cloudflare's free plan. See DEPLOY.md.
+#   npx wrangler login          (once)
+#   npm run cf:deploy
+name = "frequency"
+main = "worker.js"
+compatibility_date = "2025-09-01"
+
+# The chat client. Files are served straight from Cloudflare's network and don't use up the
+# daily Worker request allowance; anything that isn't a file (/ws, /healthz, ...) reaches worker.js.
+[assets]
+directory = "../public"
+
+# One object holds every space and WebSocket. The free plan only allows SQLite-backed objects.
+[[durable_objects.bindings]]
+name = "ROOM"
+class_name = "FrequencyRoom"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["FrequencyRoom"]
+
+[vars]
+MAX_PER_IP = "30"
+MAX_SPACES = "100"
