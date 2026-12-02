@@ -484,6 +484,7 @@ setInterval(() => mounted?.tick?.(), 500);
 const root = document.documentElement;
 const isTyping = (el) => el?.matches?.('input:not([type=checkbox]):not([type=radio]), textarea, [contenteditable="true"]');
 let lastHeight = window.innerHeight;
+let typingTimer = null; // declared before syncViewport() first runs below
 
 // When the keyboard opens, Chrome shrinks the page in a single step, so anything
 // pinned to the bottom (sheets, the composer, the save bar) would snap up. Instead we
@@ -519,7 +520,6 @@ syncViewport();
 // body.typing hides the floating button. It is added the instant a field is focused
 // (before the keyboard moves anything) and removed only once the keyboard has closed,
 // so the button never jumps around on its way in or out.
-let typingTimer = null;
 function settleTyping() {
   clearTimeout(typingTimer);
   typingTimer = setTimeout(() => document.body.classList.toggle('typing', isTyping(document.activeElement)), 450);
