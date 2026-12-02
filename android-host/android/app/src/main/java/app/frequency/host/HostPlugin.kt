@@ -39,6 +39,7 @@ class HostPlugin : Plugin() {
   fun setHosting(call: PluginCall) {
     val enabled = call.getBoolean("enabled", true) ?: true
     HostPrefs.setHosting(context, enabled)
+    HostRuntime.setLanOpen(enabled)
     if (enabled) androidx.core.content.ContextCompat.startForegroundService(context, android.content.Intent(context, HostService::class.java))
     else context.stopService(android.content.Intent(context, HostService::class.java))
     call.resolve()

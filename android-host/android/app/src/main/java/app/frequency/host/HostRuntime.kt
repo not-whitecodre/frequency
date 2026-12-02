@@ -31,10 +31,18 @@ object HostRuntime {
         e.onDirty = it::touch
       }
       lap("hub ready")
-      server = FrequencyServer(app, e, PORT).also { it.start() }
+      server = FrequencyServer(app, e, PORT).also {
+        it.lanOpen = HostPrefs.hosting(app)
+        it.start()
+      }
       lap("server listening")
     }
     return Network.url(PORT)
+  }
+
+  /** Local mode lets the Wi-Fi in; Online mode keeps only this phone's own screens connected. */
+  fun setLanOpen(open: Boolean) {
+    server?.lanOpen = open
   }
 
   /** Writes unsaved changes now (called when the app goes to the background). */

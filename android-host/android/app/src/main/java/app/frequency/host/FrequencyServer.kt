@@ -40,6 +40,19 @@ class FrequencyServer(private val context: Context, private val chat: Engine, va
 
   val connections: Int get() = sockets.size
 
+  /**
+   * Whether devices on the Wi-Fi may connect. In Online mode this phone is only a client, so only
+   * the app's own screens (loopback) are let in and anyone who finds the phone's address on the
+   * network is turned away.
+   */
+  @Volatile var lanOpen = true
+    set(value) {
+      field = value
+      if (!value) for (s in open.toList()) if (!isLocal(s)) runCatching { s.close() }
+    }
+
+  private fun isLocal(socket: Socket) = socket.inetAddress?.isLoopbackAddress == true
+
   fun start() {
     val server = ServerSocket().apply {
       reuseAddress = true
@@ -68,6 +81,10 @@ class FrequencyServer(private val context: Context, private val chat: Engine, va
         server.accept()
       } catch (_: IOException) {
         return
+      }
+      if (!lanOpen && !isLocal(socket)) {
+        runCatching { socket.close() }
+        continue
       }
       if (open.size >= MAX_CONNECTIONS) {
         runCatching { socket.close() }
