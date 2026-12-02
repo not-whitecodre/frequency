@@ -631,3 +631,43 @@ html[data-nav="back"]::view-transition-new(root) { animation-name: vt-in-left; }
 .ctx-bar .round .ic { color: var(--text-2); }
 .ctx-bar[hidden] { display: none; }
 @media (prefers-reduced-motion: reduce) { .bubble { transition: none; } .m.flash .bubble, .mine.flash .bubble { animation: none; box-shadow: 0 0 0 3px var(--zap); } }
+
+/* ---------- mentions, forwards, typing, pins, search ---------- */
+
+.mention { font-weight: 650; color: color-mix(in srgb, var(--text) 78%, hsl(262 80% 62%)); background: color-mix(in srgb, hsl(262 80% 62%) 16%, transparent); border-radius: 6px; padding: 0 3px; }
+.mention.me { background: color-mix(in srgb, var(--zap) 45%, transparent); color: var(--text); }
+.mine .mention { color: var(--zap-ink); background: color-mix(in srgb, var(--zap-ink) 14%, transparent); }
+.aimed .bubble { box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--zap) 75%, transparent); }
+.badge.mention { background: hsl(262 78% 66%); color: #fff; }
+
+.fwd { display: flex; align-items: center; gap: 5px; margin-bottom: 3px; font-size: 12px; font-style: italic; color: var(--text-3); }
+.fwd .ic { width: 13px; height: 13px; }
+.mine .fwd { color: color-mix(in srgb, var(--zap-ink) 65%, transparent); }
+
+.typing-line { height: 22px; padding: 0 18px; display: flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--text-3); overflow: hidden; white-space: nowrap; }
+.dots { display: inline-flex; gap: 3px; }
+.dots i { width: 5px; height: 5px; border-radius: 50%; background: var(--text-3); animation: dot 1.2s ease-in-out infinite; }
+.dots i:nth-child(2) { animation-delay: .15s; }
+.dots i:nth-child(3) { animation-delay: .3s; }
+@keyframes dot { 0%, 60%, 100% { opacity: .3; transform: translateY(0); } 30% { opacity: 1; transform: translateY(-3px); } }
+
+.mention-bar { display: flex; gap: 8px; overflow-x: auto; padding: 6px 12px 0; scrollbar-width: none; }
+.mention-bar::-webkit-scrollbar { display: none; }
+.mention-bar[hidden] { display: none; }
+.mention-opt { flex: none; display: inline-flex; align-items: center; gap: 8px; min-height: 44px; padding: 0 14px 0 6px; border-radius: 999px; background: var(--card); box-shadow: inset 0 0 0 1px var(--line); font-weight: 600; font-size: 14px; }
+.mention-opt .av { width: 32px; height: 32px; font-size: 13px; }
+
+.banner .ic:last-child:not(:first-child) { margin-left: auto; width: 16px; height: 16px; color: var(--text-3); }
+.pin-row { display: flex; align-items: center; gap: 6px; }
+.pin-main { flex: 1; min-width: 0; display: grid; text-align: left; min-height: 56px; align-content: center; padding: 6px 14px; border-radius: 14px; }
+.pin-main:active { background: var(--card-2); }
+.pin-main b { font-size: 13px; color: var(--text-2); }
+.pin-main .clip { font-size: 15px; }
+
+.search-results { gap: 4px; max-height: 50dvh; overflow-y: auto; }
+.result { display: grid; gap: 2px; text-align: left; padding: 10px 14px; border-radius: 14px; background: var(--card); min-height: 56px; }
+.result:active { background: var(--card-2); }
+.result-head { display: flex; justify-content: space-between; font-size: 12.5px; color: var(--text-3); }
+.result-head b { color: var(--text); }
+.result-text { font-size: 15px; overflow-wrap: anywhere; }
+.result-text mark { background: color-mix(in srgb, var(--zap) 55%, transparent); color: inherit; border-radius: 4px; padding: 0 1px; }

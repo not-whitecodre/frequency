@@ -198,7 +198,8 @@ async function world() {
   const hub = new Hub();
   const page = await boot({ name: 'Ada', bridge: false });
   const socket = page.sockets[0];
-  const adaConn = { send: (o) => socket.onmessage?.({ data: JSON.stringify(o) }), close() {} };
+  const inbox = []; // everything the server sent to Ada
+  const adaConn = { send: (o) => { inbox.push(o); socket.onmessage?.({ data: JSON.stringify(o) }); }, close() {} };
   socket.send = (text) => hub.handle(adaConn, text);
   socket.readyState = 1;
   socket.onopen();
@@ -231,7 +232,9 @@ async function world() {
     one('.composer').dispatchEvent(new page.window.Event('submit', { cancelable: true }));
     await wait(120);
   };
-  return { ...page, hub, ben, say, code, one, all, click, bubbleWith, sheetButton, type, submit };
+  const adaUid = inbox.find((f) => f.t === 'ready').you.uid;
+  const toAda = (o) => hub.handle(adaConn, JSON.stringify(o));
+  return { ...page, hub, ben, say, code, inbox, adaUid, toAda, one, all, click, bubbleWith, sheetButton, type, submit };
 }
 
 test('the client shows replies, edits, deleted messages and reactions from other people', async () => {
@@ -335,4 +338,129 @@ test('a plain member can reply and copy on others’ messages but not delete the
   await w.click(w.bubbleWith('hello from ben'));
   assert.ok(!w.sheetButton('Remove for everyone') && !w.sheetButton('Delete'));
   assert.ok(w.sheetButton('Reply') && w.sheetButton('Copy text'));
+});
+
+// ---- pins, forwards, mentions, typing, search --------------------------------
+
+test('several pinned messages: the banner counts them and opens a list; moderators can unpin', async () => {
+  const w = await world();
+  w.say({ t: 'msg.send', space: w.code, id: 'm1', text: 'Doors open at nine' });
+  w.say({ t: 'msg.send', space: w.code, id: 'm2', text: 'Bring your own mug' });
+  w.say({ t: 'mod.pin', space: w.code, id: 'm1' });
+  w.say({ t: 'mod.pin', space: w.code, id: 'm2' });
+  await wait(200);
+  const banner = w.one('.banner.pin');
+  assert.match(banner.textContent, /Pinned · 2/);
+  assert.match(banner.textContent, /Bring your own mug/, 'shows the newest pin');
+  await w.click(banner);
+  assert.match(w.one('.sheet').textContent, /Pinned \(2\)/);
+  assert.match(w.one('.sheet').textContent, /Doors open at nine/);
+  assert.equal(w.all('.sheet .pin-row .round').length, 0, 'a plain member cannot unpin');
+  // Make Ada a moderator: now she can.
+  w.say({ t: 'mod.role', space: w.code, uid: w.adaUid, role: 'moderator' });
+  await wait(100);
+  await w.click(w.one('.sheet-wrap .backdrop'), 300);
+  await w.click(w.one('.banner.pin'));
+  const unpin = w.all('.sheet .pin-row .round')[0];
+  assert.ok(unpin, 'a moderator sees unpin buttons');
+  await w.click(unpin, 400);
+  assert.doesNotMatch(w.one('.banner.pin').textContent, /Pinned · \d/, 'one pin left, so no count');
+  assert.match(w.one('.banner.pin').textContent, /Bring your own mug/);
+  assert.equal(w.hub.spaces.get(w.code).pinned.length, 1);
+});
+
+test('forwarding a message to another space labels it with the original author', async () => {
+  const w = await world();
+  w.say({ t: 'space.create', name: 'Lab two', rules: {} });
+  const two = w.ben.last('joined').space.code;
+  w.toAda({ t: 'space.join', space: two });
+  w.say({ t: 'msg.send', space: w.code, id: 'm1', text: 'The key is under the mat' });
+  await wait(250);
+  await w.click(w.bubbleWith('The key is under the mat'));
+  await w.click(w.sheetButton('Forward'));
+  assert.match(w.one('.sheet').textContent, /Lab two/);
+  assert.ok(!w.one('.sheet').textContent.includes('Lab check'), 'not offered back to the space it came from');
+  await w.click(w.all('.sheet .menu-item').find((b) => b.textContent.includes('Lab two')), 200);
+  const got = w.ben.sent.filter((f) => f.t === 'msg' && f.msg.space === two).at(-1).msg;
+  assert.equal(got.text, 'The key is under the mat');
+  assert.deepEqual(got.fwd, { name: 'Ben' });
+  assert.equal(got.from.name, 'Ada', 'Ada is the one who forwarded it');
+  assert.match(w.one('#toasts .toast')?.textContent ?? '', /Forwarded to Lab two/);
+});
+
+test('mentions are highlighted, tint the message, and flag the space when you are elsewhere', async () => {
+  const w = await world();
+  w.say({ t: 'msg.send', space: w.code, id: 'm1', text: 'hey @Ada, lunch?' });
+  await wait(200);
+  assert.ok(w.one('.mention.me'), 'my own mention is highlighted');
+  assert.equal(w.one('.mention.me').textContent, '@Ada');
+  assert.ok(w.one('.aimed'), 'the message is tinted');
+  // Away from the chat, a mention shows as an @ badge on the space.
+  w.page = null;
+  w.window.location.hash = '#/';
+  await wait(500);
+  w.say({ t: 'msg.send', space: w.code, id: 'm2', text: 'ping @Ada again' });
+  await wait(250);
+  const badge = w.one('.rail-item .badge');
+  assert.ok(badge, 'an unread badge');
+  assert.equal(badge.textContent, '@');
+  assert.ok(badge.classList.contains('mention'));
+});
+
+test('typing @ suggests people, and picking one fills in their name', async () => {
+  const w = await world();
+  const ta = w.one('.composer textarea');
+  ta.value = 'hello @Be';
+  ta.setSelectionRange(9, 9);
+  ta.dispatchEvent(new w.window.Event('input'));
+  await wait(50);
+  const opt = w.one('.mention-opt');
+  assert.ok(opt && /Ben/.test(opt.textContent), 'Ben is suggested');
+  assert.equal(w.one('.mention-bar').hidden, false);
+  await w.click(opt, 100);
+  assert.equal(ta.value, 'hello @Ben ');
+  assert.equal(w.one('.mention-bar').hidden, true, 'the suggestions go away');
+  ta.value = 'no mention here';
+  ta.dispatchEvent(new w.window.Event('input'));
+  assert.equal(w.one('.mention-bar').hidden, true);
+});
+
+test('typing: others see "is typing", and typing tells the others (but only now and then)', async () => {
+  const w = await world();
+  w.say({ t: 'typing', space: w.code });
+  await wait(100);
+  assert.match(w.one('.typing-line').textContent, /Ben is typing/);
+  w.say({ t: 'msg.send', space: w.code, id: 'm1', text: 'done typing' });
+  await wait(100);
+  assert.equal(w.one('.typing-line').textContent, '', 'it clears as soon as their message arrives');
+  w.type('h');
+  w.type('he');
+  w.type('hel');
+  assert.equal(w.ben.all?.('typing')?.length ?? w.ben.sent.filter((f) => f.t === 'typing').length, 1, 'three keystrokes, one typing notice');
+});
+
+test('searching a space lists matching messages and jumps to the one you tap', async () => {
+  const w = await world();
+  w.say({ t: 'msg.send', space: w.code, id: 'm1', text: 'Meet at the loading dock' });
+  w.say({ t: 'msg.send', space: w.code, id: 'm2', text: 'Coffee is ready' });
+  w.say({ t: 'msg.send', space: w.code, id: 'm3', text: 'Loading dock key is with Sam' });
+  w.say({ t: 'msg.send', space: w.code, id: 'm4', text: 'Deleted one about the dock' });
+  w.say({ t: 'msg.delete', space: w.code, id: 'm4' });
+  await wait(250);
+  await w.click(w.one('[aria-label="Search messages"]'));
+  const box = w.one('.sheet input[type="search"]');
+  box.value = 'dock';
+  box.dispatchEvent(new w.window.Event('input'));
+  await wait(50);
+  const found = w.all('.sheet .result');
+  assert.equal(found.length, 2, 'matches, newest first, and nothing from a deleted message');
+  assert.match(found[0].textContent, /with Sam/);
+  assert.equal(w.one('.sheet mark').textContent.toLowerCase(), 'dock');
+  box.value = 'zzz';
+  box.dispatchEvent(new w.window.Event('input'));
+  assert.match(w.one('.sheet').textContent, /No messages match/);
+  box.value = 'coffee';
+  box.dispatchEvent(new w.window.Event('input'));
+  await w.click(w.one('.sheet .result'), 700);
+  assert.equal(w.one('.sheet'), null, 'the sheet closes when you pick a result');
 });

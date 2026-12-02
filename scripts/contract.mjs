@@ -101,6 +101,25 @@ try {
   const deleted = await until(find(b, 'deleted'), 'delete delivered');
   check('deletes reach everyone', deleted.id === m1 && deleted.by === 'author');
 
+  // Pins, forwards, mentions and typing.
+  send(a, { t: 'msg.send', space: space.code, id: `p-${t0}`, text: 'Doors open at nine' });
+  await until(find(b, 'msg', (f) => f.msg.id === `p-${t0}`), 'message to pin');
+  send(a, { t: 'mod.pin', space: space.code, id: `p-${t0}` });
+  const pinned = await until(find(b, 'pinned'), 'pin delivered');
+  check('several messages can be pinned', Array.isArray(pinned.ids) && pinned.ids.includes(`p-${t0}`));
+
+  send(b, { t: 'msg.send', space: space.code, id: `f-${t0}`, text: 'Doors open at nine', fwd: { name: 'Ada' } });
+  const fwd = await until(find(a, 'msg', (f) => f.msg.id === `f-${t0}`), 'forward delivered');
+  check('forwarded messages keep the original name', fwd.msg.fwd?.name === 'Ada' && fwd.msg.from.name === 'Ben');
+
+  send(a, { t: 'msg.send', space: space.code, id: `x-${t0}`, text: 'thanks @Ben!' });
+  const mention = await until(find(b, 'msg', (f) => f.msg.id === `x-${t0}`), 'mention delivered');
+  check('@mentions are recognised', mention.msg.mentions?.length === 1);
+
+  send(b, { t: 'typing', space: space.code });
+  const typing = await until(find(a, 'typing'), 'typing delivered');
+  check('typing is shown to others', typing.name === 'Ben');
+
   const closed = new Promise((r) => b.once('close', r));
   b.send('x'.repeat(20 * 1024));
   await Promise.race([closed, new Promise((_, rej) => setTimeout(() => rej(new Error('oversized frame not rejected')), 4000))]);

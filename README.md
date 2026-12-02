@@ -18,6 +18,7 @@ Plenty of places have a local network but no data: a hall, a lab, a workshop, an
   - Slow mode, maximum message length, read receipts
   - Quick replies: one-tap buttons for things people say a lot
 - **Replies, edits, deletes and reactions.** Reply to a specific message (swipe it right, or use the message menu) and the quote shows above your message; tap the quote to jump to the original. Edit your own messages (marked "edited"), delete them (everyone sees "This message was deleted", and the text is erased from the server), and react with one of six emoji.
+- **Pins, forwarding, mentions, typing and search.** Moderators can pin up to five messages (the banner shows the newest and opens the list). Forward a message to another space you're in (it says who wrote it). Type `@` to mention someone: they get a highlight, and an `@` badge on the space if they're elsewhere. You can see who is typing, and search a space's recent messages.
 - **Roles.** Owner, moderators and members. Moderators can mute, remove or ban members, approve join requests, and pin or remove messages.
 - **Built for flaky Wi-Fi.** Messages you send while disconnected are queued and sent when you're back. They're never duplicated, and your spaces come back automatically.
 - **Spaces survive restarts.** They're saved to disk on the host, so closing the app or rebooting the phone doesn't wipe them.

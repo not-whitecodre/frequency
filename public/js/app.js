@@ -64,6 +64,8 @@ const S = {
   outbox: new Map(), // id -> { id, space, text, at, state: sending|waiting|failed, reason, quote? }
   replying: new Map(), // space code -> the message being replied to { id, uid, name, text }
   editing: new Map(), // space code -> the message being edited { id, text }
+  typing: new Map(), // space code -> Map(uid -> { name, until }) of people typing right now
+  mentioned: new Set(), // space codes with an unread message that names you
   lastPost: new Map(), // code -> local ms of my last post (for slow mode)
   seenSent: new Set(),
   drafts: new Map(),
@@ -130,6 +132,7 @@ const ERR = {
   empty: 'Write something first.',
   unknown_message: 'That message is gone.',
   bad_reaction: "That reaction isn't available.",
+  too_many_pins: 'You can pin up to 5 messages. Unpin one first.',
   no_member: "That person isn't in the space any more.",
   no_request: 'That request was already handled.',
   bad_duration: "That mute length isn't allowed.",
@@ -175,7 +178,7 @@ function onFrame(f) {
       setTimeout(() => {
         for (const code of S.waiting.keys()) net.send({ t: 'space.join', space: code });
         for (const m of S.outbox.values()) {
-          if (m.state === 'sending') net.send({ t: 'msg.send', space: m.space, id: m.id, text: m.text, ...(m.quote ? { replyTo: m.quote.id } : {}) });
+          if (m.state === 'sending') net.send(outboxFrame(m));
         }
       }, 0);
       break;
@@ -263,9 +266,11 @@ function onFrame(f) {
       const target = S.spaces.get(f.msg.space);
       if (!target || target.history.some((m) => m.id === f.msg.id)) break;
       insertMessage(target, f.msg);
+      S.typing.get(f.msg.space)?.delete(f.msg.from.uid); // they sent it, so they're done typing
       const viewing = current.view === 'chat' && current.code === f.msg.space && document.visibilityState === 'visible';
       if (!viewing) {
         S.unread.set(f.msg.space, (S.unread.get(f.msg.space) ?? 0) + 1);
+        if (f.msg.mentions?.includes(S.me?.uid)) S.mentioned.add(f.msg.space);
         buzz();
       }
       break;
@@ -286,6 +291,7 @@ function onFrame(f) {
           quick: target.info.rules.quick.includes(text),
           ts: f.ts,
           ...(out.quote ? { replyTo: out.quote } : {}),
+          ...(out.fwd ? { fwd: out.fwd } : {}),
         });
       }
       break;
@@ -304,8 +310,17 @@ function onFrame(f) {
       break;
 
     case 'pinned':
-      if (sp) sp.pinned = f.id;
+      if (sp) sp.pinned = f.ids ?? [];
       break;
+
+    case 'typing': {
+      if (!sp || f.uid === S.me?.uid) break;
+      let who = S.typing.get(f.space);
+      if (!who) S.typing.set(f.space, (who = new Map()));
+      who.set(f.uid, { name: f.name, until: Date.now() + 4500 });
+      setTimeout(schedule, 4600); // and drop them again when it runs out
+      break;
+    }
 
     case 'edited':
       if (sp) {
@@ -314,6 +329,8 @@ function onFrame(f) {
           m.text = f.text;
           m.edited = f.edited;
           m.quick = sp.info.rules.quick.includes(f.text);
+          if (f.mentions?.length) m.mentions = f.mentions;
+          else delete m.mentions;
         }
         for (const r of sp.history) if (r.replyTo?.id === f.id) r.replyTo.text = f.text.slice(0, QUOTE_LEN);
         if (S.replying.get(f.space)?.id === f.id) S.replying.get(f.space).text = f.text.slice(0, QUOTE_LEN);
@@ -331,9 +348,11 @@ function onFrame(f) {
           delete m.react;
           delete m.replyTo;
           delete m.seenBy;
+          delete m.fwd;
+          delete m.mentions;
         }
         for (const r of sp.history) if (r.replyTo?.id === f.id) r.replyTo.text = '';
-        if (sp.pinned === f.id) sp.pinned = null;
+        sp.pinned = (sp.pinned ?? []).filter((x) => x !== f.id);
         if (S.replying.get(f.space)?.id === f.id) S.replying.delete(f.space);
         if (S.editing.get(f.space)?.id === f.id) {
           composers.get(f.space)?.cancel();
@@ -378,7 +397,7 @@ function onError(f) {
       setTimeout(() => {
         if (!S.outbox.has(out.id)) return;
         out.state = 'sending';
-        net.send({ t: 'msg.send', space: out.space, id: out.id, text: out.text, ...(out.quote ? { replyTo: out.quote.id } : {}) });
+        net.send(outboxFrame(out));
         schedule();
       }, f.retryAfterMs + 60);
     } else {
@@ -440,22 +459,33 @@ function joinSpace(code, pin) {
 }
 
 function sendText(code, raw) {
-  const sp = S.spaces.get(code);
-  const text = clean(raw, sp?.info.rules.maxLen ?? 1000);
-  if (!sp || !text) return;
-  const id = newId();
   // If a reply is in progress, this message answers it, then the reply context is done.
   const quote = S.replying.get(code) ?? null;
   S.replying.delete(code);
-  S.outbox.set(id, { id, space: code, text, at: Date.now(), state: 'sending', ...(quote ? { quote } : {}) });
-  S.lastPost.set(code, Date.now());
-  net.send({ t: 'msg.send', space: code, id, text, ...(quote ? { replyTo: quote.id } : {}) });
-  schedule();
+  queueMessage(code, raw, { quote });
 }
+
+// Puts a message in the outbox and sends it. `quote` makes it a reply; `fwd` ({ name }) marks it as
+// forwarded from someone.
+function queueMessage(code, raw, { quote = null, fwd = null } = {}) {
+  const sp = S.spaces.get(code);
+  const text = clean(raw, sp?.info.rules.maxLen ?? 1000);
+  if (!sp || !text) return null;
+  const id = newId();
+  S.outbox.set(id, { id, space: code, text, at: Date.now(), state: 'sending', ...(quote ? { quote } : {}), ...(fwd ? { fwd } : {}) });
+  S.lastPost.set(code, Date.now());
+  net.send({ t: 'msg.send', space: code, id, text, ...(quote ? { replyTo: quote.id } : {}), ...(fwd ? { fwd } : {}) });
+  schedule();
+  return id;
+}
+
+// What a resend of an outbox message looks like.
+const outboxFrame = (m) => ({ t: 'msg.send', space: m.space, id: m.id, text: m.text, ...(m.quote ? { replyTo: m.quote.id } : {}), ...(m.fwd ? { fwd: m.fwd } : {}) });
 
 // ---- reply / edit / delete / react -----------------------------------------
 
 const composers = new Map(); // space code -> { reply(m), edit(m), cancel() } for the open composer
+const typedAt = new Map(); // space code -> when we last told the others we were typing
 
 const quoteOf = (m) => ({ id: m.id, uid: m.from.uid, name: m.from.name, text: m.text.slice(0, QUOTE_LEN) });
 
@@ -1012,7 +1042,7 @@ function messageSheet(sp, m) {
   const code = sp.info.code;
   const mod = isMod(sp);
   const own = m.from.uid === S.me?.uid;
-  const pinned = sp.pinned === m.id;
+  const pinned = (sp.pinned ?? []).includes(m.id);
   const muted = !mod && sp.you.muted;
   const canPost = mod || (sp.info.rules.post !== 'mods' && !sp.you.muted);
   const mine = Object.keys(m.react ?? {}).find((e) => m.react[e].includes(S.me?.uid));
@@ -1043,9 +1073,13 @@ function messageSheet(sp, m) {
           close();
           composers.get(code)?.edit(m);
         }),
-        mod && menuItem('pin', pinned ? 'Unpin' : 'Pin to the top', () => {
+        menuItem('fwd', 'Forward', () => {
           close();
-          net.send({ t: 'mod.pin', space: code, id: pinned ? null : m.id });
+          forwardSheet(sp, m);
+        }),
+        mod && menuItem('pin', pinned ? 'Unpin' : 'Pin', () => {
+          close();
+          if (requireOnline()) net.send({ t: 'mod.pin', space: code, id: m.id, on: !pinned });
         }),
         (own || mod) && menuItem('trash', own ? 'Delete' : 'Remove for everyone', () => {
           close();
@@ -1057,6 +1091,106 @@ function messageSheet(sp, m) {
             onConfirm: () => (requireOnline() ? net.send({ t: 'msg.delete', space: code, id: m.id }) : null),
           });
         }, 'danger'))));
+}
+
+// Pick another space to forward a message to. Only spaces you can post in are offered.
+function forwardSheet(from, m) {
+  const targets = [...S.spaces.values()].filter((sp) => sp.info.code !== from.info.code && (isMod(sp) || (sp.info.rules.post !== 'mods' && !sp.you.muted)));
+  sheet('Forward message', (close) =>
+    h('div', { class: 'sheet-body' },
+      h('h3', { class: 'sheet-title' }, 'Forward to…'),
+      h('div', { class: 'quote' }, h('div', { class: 'quote-head' }, h('b', {}, m.fwd?.name ?? m.from.name)), h('p', { class: 'clip' }, m.text)),
+      targets.length
+        ? h('div', { class: 'menu' }, targets.map((sp) => h('button', {
+          class: 'menu-item',
+          type: 'button',
+          onclick: () => {
+            if (!requireOnline()) return;
+            close();
+            queueMessage(sp.info.code, m.text, { fwd: { name: m.fwd?.name ?? m.from.name } });
+            toast(`Forwarded to ${sp.info.name}.`);
+          },
+        }, orb(sp.info.code, 32), h('span', {}, sp.info.name))))
+        : h('p', { class: 'sheet-note' }, 'You’re not in another space you can post in. Join or start one, then try again.')));
+}
+
+// All the pinned messages in a space. Tap one to jump to it; moderators can unpin.
+function pinnedSheet(sp) {
+  const code = sp.info.code;
+  const mod = isMod(sp);
+  const list = () => (sp.pinned ?? []).map((id) => sp.history.find((m) => m.id === id)).filter(Boolean);
+  sheet('Pinned messages', (close) => {
+    const body = h('div', { class: 'sheet-body' });
+    const paint = () => {
+      const items = list();
+      body.replaceChildren(
+        h('h3', { class: 'sheet-title' }, `Pinned (${items.length})`),
+        items.length ? h('div', { class: 'menu' }, items.map((m) => h('div', { class: 'pin-row' },
+          h('button', {
+            class: 'pin-main',
+            type: 'button',
+            onclick: () => {
+              close();
+              setTimeout(() => jumpTo(m.id), 260);
+            },
+          }, h('b', {}, m.from.name), h('span', { class: 'clip' }, m.text)),
+          mod && h('button', {
+            class: 'round',
+            type: 'button',
+            'aria-label': `Unpin: ${m.text.slice(0, 40)}`,
+            onclick: () => {
+              if (requireOnline()) net.send({ t: 'mod.pin', space: code, id: m.id, on: false });
+              setTimeout(paint, 120);
+            },
+          }, icon('x'))))) : h('p', { class: 'sheet-note' }, 'Nothing is pinned.'),
+        mod && items.length > 1 && h('button', {
+          class: 'btn ghost wide',
+          type: 'button',
+          onclick: () => {
+            if (requireOnline()) net.send({ t: 'mod.pin', space: code, id: null });
+            close();
+          },
+        }, 'Unpin all'));
+    };
+    paint();
+    return body;
+  });
+}
+
+// Search the messages loaded in this space (the last 200). Tap a result to jump to it.
+function searchSheet(sp) {
+  sheet('Search messages', (close) => {
+    const input = h('input', { class: 'field', type: 'search', placeholder: 'Search this space', autocomplete: 'off', enterkeyhint: 'search', autofocus: true, 'aria-label': 'Search messages' });
+    const results = h('div', { class: 'menu search-results', role: 'list' });
+    const hint = h('p', { class: 'sheet-note' });
+    const run = () => {
+      const q = input.value.trim().toLowerCase();
+      if (!q) {
+        results.replaceChildren();
+        hint.textContent = `Searches the last ${sp.history.length} messages in ${sp.info.name}.`;
+        return;
+      }
+      const found = sp.history.filter((m) => !m.deleted && m.text.toLowerCase().includes(q)).reverse().slice(0, 40);
+      hint.textContent = found.length ? `${found.length === 40 ? '40+' : found.length} found` : 'No messages match.';
+      results.replaceChildren(...found.map((m) => {
+        const at = m.text.toLowerCase().indexOf(q);
+        const from = Math.max(0, at - 24);
+        return h('button', {
+          class: 'result',
+          type: 'button',
+          role: 'listitem',
+          onclick: () => {
+            close();
+            setTimeout(() => jumpTo(m.id), 260);
+          },
+        }, h('span', { class: 'result-head' }, h('b', {}, m.from.name), h('span', {}, `${dayLabel(m.ts)} · ${clock(m.ts)}`)),
+        h('span', { class: 'result-text' }, from > 0 ? '…' : '', m.text.slice(from, at), h('mark', {}, m.text.slice(at, at + q.length)), m.text.slice(at + q.length, at + q.length + 80)));
+      }));
+    };
+    input.addEventListener('input', run);
+    run();
+    return h('div', { class: 'sheet-body' }, h('h3', { class: 'sheet-title' }, 'Search'), input, hint, results);
+  });
 }
 
 function outboxSheet(out) {
@@ -1256,7 +1390,7 @@ function homeView() {
 
     // Your spaces: most recent activity first, then any waiting for approval.
     const mine = [...S.spaces.values()].sort((a, b) => (b.history.at(-1)?.ts ?? 0) - (a.history.at(-1)?.ts ?? 0));
-    const rk = JSON.stringify([mine.map((sp) => [sp.info.code, sp.info.name, S.unread.get(sp.info.code) ?? 0, onlineCount(sp) > 1]), [...S.waiting]]);
+    const rk = JSON.stringify([mine.map((sp) => [sp.info.code, sp.info.name, S.unread.get(sp.info.code) ?? 0, onlineCount(sp) > 1, S.mentioned.has(sp.info.code)]), [...S.waiting]]);
     if (rk !== railKey) {
       const animate = railKey === 'loading' || railKey === '';
       railKey = rk;
@@ -1265,9 +1399,9 @@ function homeView() {
           const code = sp.info.code;
           const unread = S.unread.get(code) ?? 0;
           const o = orb(code, 64, onlineCount(sp) > 1 ? 'on' : '');
-          if (unread) o.append(h('span', { class: `badge${unread > (seenUnread.get(code) ?? 0) ? ' pop' : ''}` }, unread > 99 ? '99+' : unread));
+          if (unread) o.append(h('span', { class: `badge${S.mentioned.has(code) ? ' mention' : ''}${unread > (seenUnread.get(code) ?? 0) ? ' pop' : ''}`, 'aria-label': S.mentioned.has(code) ? 'You were mentioned' : null }, S.mentioned.has(code) ? '@' : unread > 99 ? '99+' : unread));
           seenUnread.set(code, unread);
-          return h('a', { class: `rail-item${animate ? ' rise' : ''}`, style: { '--i': i }, href: `#/s/${code}`, 'aria-label': `${sp.info.name}${unread ? `, ${unread} unread` : ''}` }, o, h('span', { class: 'rail-name' }, sp.info.name));
+          return h('a', { class: `rail-item${animate ? ' rise' : ''}`, style: { '--i': i }, href: `#/s/${code}`, 'aria-label': `${sp.info.name}${unread ? `, ${unread} unread` : ''}${S.mentioned.has(code) ? ', you were mentioned' : ''}` }, o, h('span', { class: 'rail-name' }, sp.info.name));
         }),
         ...[...S.waiting].map(([code, name]) =>
           h('a', { class: 'rail-item waiting', href: `#/s/${code}` }, orb(code, 64), h('span', { class: 'rail-name' }, name), h('span', { class: 'rail-sub' }, 'Waiting'))),
@@ -1320,7 +1454,9 @@ function chatView(r) {
   const thread = h('div', { class: 'thread', role: 'log', 'aria-label': 'Messages' });
   const scroller = h('div', { class: 'scroll' }, thread);
   const bottom = h('div', { class: 'bottom' });
-  const el = h('main', { class: 'screen chat' }, head, banners, scroller, bottom);
+  const typingEl = h('div', { class: 'typing-line', 'aria-live': 'polite' });
+  const el = h('main', { class: 'screen chat' }, head, banners, scroller, typingEl, bottom);
+  let typingKey = '';
 
   let bottomKey = '';
   let headKey = '';
@@ -1388,6 +1524,7 @@ function chatView(r) {
     const sp = S.spaces.get(code);
     if (!sp) return;
     S.unread.delete(code);
+    S.mentioned.delete(code);
     const online = onlineCount(sp);
 
     const hk = `${sp.info.name}|${online}|${sp.pending.length}`;
@@ -1396,12 +1533,13 @@ function chatView(r) {
       paintHead(sp, online);
     }
 
-    const pinnedMsg = sp.pinned && sp.history.find((m) => m.id === sp.pinned);
-    const bk = `${isMod(sp) ? sp.pending.length : 0}|${pinnedMsg?.id ?? ''}`;
+    const pins = (sp.pinned ?? []).map((id) => sp.history.find((m) => m.id === id)).filter(Boolean);
+    const bk = `${isMod(sp) ? sp.pending.length : 0}|${pins.map((m) => m.id).join(',')}|${pins.at(-1)?.text ?? ''}`;
     if (bk !== bannerKey) {
       bannerKey = bk;
-      paintBanners(sp, pinnedMsg);
+      paintBanners(sp, pins);
     }
+    paintTyping();
 
     const ids = [...sp.history.map((m) => m.id), ...[...S.outbox.values()].filter((o) => o.space === code).map((o) => o.id)];
     const fresh = new Set(first ? [] : ids.filter((id) => !known.has(id)));
@@ -1431,22 +1569,34 @@ function chatView(r) {
       h('button', { class: 't', type: 'button', onclick: () => openInvite(sp), 'aria-label': `${sp.info.name}. Invite people` },
         h('h1', {}, sp.info.name),
         h('span', { class: 'sub' }, h('span', { class: 'dot online' }), `${online} here · `, h('span', { class: 'mono' }, code))),
+      h('button', { class: 'round', type: 'button', 'aria-label': 'Search messages', onclick: () => searchSheet(S.spaces.get(code) ?? sp) }, icon('search')),
       h('a', { class: 'round', href: `#/s/${code}/people`, 'aria-label': `People and settings${sp.pending.length ? `, ${sp.pending.length} waiting to join` : ''}` },
         icon('users'), sp.pending.length ? h('span', { class: 'mini-badge' }, sp.pending.length) : null),
     );
   }
 
-  function paintBanners(sp, pinnedMsg) {
+  function paintTyping() {
+    const now = Date.now();
+    const who = [...(S.typing.get(code)?.values() ?? [])].filter((v) => v.until > now).map((v) => v.name);
+    const text = !who.length ? '' : who.length === 1 ? `${who[0]} is typing` : who.length === 2 ? `${who[0]} and ${who[1]} are typing` : `${who.length} people are typing`;
+    if (text === typingKey) return;
+    typingKey = text;
+    typingEl.replaceChildren(...(text ? [h('span', { class: 'dots', 'aria-hidden': 'true' }, h('i'), h('i'), h('i')), text] : []));
+  }
+
+  function paintBanners(sp, pins) {
+    const last = pins.at(-1);
     banners.replaceChildren(
       ...(isMod(sp) && sp.pending.length
         ? [h('a', { class: 'banner action', href: `#/s/${code}/people` }, icon('ask'), h('span', {}, `${plural(sp.pending.length, 'person', 'people')} waiting to join`), h('b', {}, 'Review'))]
         : []),
-      ...(pinnedMsg
+      ...(last
         ? [h('button', {
           class: 'banner pin',
           type: 'button',
-          onclick: () => thread.querySelector(`[data-id="${CSS.escape(pinnedMsg.id)}"]`)?.scrollIntoView({ block: 'center', behavior: 'smooth' }),
-        }, icon('pin'), h('span', { class: 'clip' }, h('b', {}, 'Pinned'), ` · ${pinnedMsg.text}`))]
+          'aria-label': pins.length > 1 ? `${pins.length} pinned messages. Show them` : 'Pinned message. Jump to it',
+          onclick: () => (pins.length > 1 ? pinnedSheet(S.spaces.get(code) ?? sp) : jumpTo(last.id)),
+        }, icon('pin'), h('span', { class: 'clip' }, h('b', {}, pins.length > 1 ? `Pinned · ${pins.length}` : 'Pinned'), ` · ${last.text}`), pins.length > 1 && icon('chev'))]
         : []),
     );
   }
@@ -1479,7 +1629,7 @@ function renderThread(sp, code, fresh, cache) {
   const me = S.me?.uid;
   const items = [
     ...sp.history,
-    ...[...S.outbox.values()].filter((o) => o.space === code).map((o) => ({ id: o.id, from: { uid: me, name: S.name }, text: o.text, ts: o.at, local: o, replyTo: o.quote })),
+    ...[...S.outbox.values()].filter((o) => o.space === code).map((o) => ({ id: o.id, from: { uid: me, name: S.name }, text: o.text, ts: o.at, local: o, replyTo: o.quote, fwd: o.fwd })),
   ];
   if (!items.length) {
     cache.clear();
@@ -1526,10 +1676,11 @@ function renderThread(sp, code, fresh, cache) {
       prev = null;
     }
     const cont = Boolean(prev && prev.from.uid === m.from.uid && m.ts - prev.ts < 5 * 60 * 1000);
-    const pinned = sp.pinned === m.id;
-    const cls = (base) => `${base}${cont ? ' cont' : ''}${pinned ? ' is-pinned' : ''}`;
+    const pinned = (sp.pinned ?? []).includes(m.id);
+    const aimed = Boolean(m.mentions?.includes(me)); // names you
+    const cls = (base) => `${base}${cont ? ' cont' : ''}${pinned ? ' is-pinned' : ''}${aimed ? ' aimed' : ''}`;
 
-    const sig = [m.text, m.ts, cont, pinned, m.edited ?? 0, m.deleted ?? '', m.replyTo ? [m.replyTo.name, m.replyTo.text] : '', m.react ? JSON.stringify(m.react) : '', me];
+    const sig = [m.text, m.ts, cont, pinned, m.edited ?? 0, m.deleted ?? '', m.replyTo ? [m.replyTo.name, m.replyTo.text] : '', m.react ? JSON.stringify(m.react) : '', me, m.fwd?.name ?? '', m.mentions ? m.mentions.map((u) => sp.members.find((x) => x.uid === u)?.name).join('|') : ''];
 
     if (m.deleted) {
       // A deleted message stays as a quiet marker so replies to it and the flow still make sense.
@@ -1546,7 +1697,7 @@ function renderThread(sp, code, fresh, cache) {
           class: `bubble${m.local?.state === 'failed' ? ' failed' : ''}${m.local ? ' pending' : ''}`,
           type: 'button',
           onclick: () => (m.local ? m.local.state === 'failed' && outboxSheet(m.local) : tapBubble(() => messageSheet(live(), m))),
-        }, quoteBlock(m), h('span', { class: 'tx' }, m.text), !m.local && h('span', { class: 'time' }, `${m.edited ? 'edited · ' : ''}${clock(m.ts)}`)),
+        }, fwdLabel(m), quoteBlock(m), h('span', { class: 'tx' }, messageText(sp, m)), !m.local && h('span', { class: 'time' }, `${m.edited ? 'edited · ' : ''}${clock(m.ts)}`)),
         !m.local && reactionRow(code, m),
         showStatus && mineStatus(sp, m),
       ]);
@@ -1556,8 +1707,9 @@ function renderThread(sp, code, fresh, cache) {
         h('button', { class: 'bubble', type: 'button', onclick: () => tapBubble(() => messageSheet(live(), m)) },
           !cont && h('span', { class: 'n', style: { '--hue': hue(m.from.uid) } }, m.from.name,
             m.from.role !== 'member' && h('span', { class: 'role' }, m.from.role === 'owner' ? 'Owner' : 'Mod')),
+          fwdLabel(m),
           quoteBlock(m),
-          h('span', { class: 'tx' }, m.text),
+          h('span', { class: 'tx' }, messageText(sp, m)),
           h('span', { class: 'time' }, `${m.edited ? 'edited · ' : ''}${clock(m.ts)}`)),
         reactionRow(code, m),
       ]);
@@ -1567,6 +1719,27 @@ function renderThread(sp, code, fresh, cache) {
   for (const key of cache.keys()) if (!used.has(key)) cache.delete(key);
   return out;
 }
+
+// The words of a message, with @Name highlighted for the people it mentions (and yours stronger).
+function messageText(sp, m) {
+  const names = (m.mentions ?? []).map((uid) => ({ uid, name: sp.members.find((x) => x.uid === uid)?.name })).filter((x) => x.name);
+  if (!names.length) return m.text;
+  const esc = (t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const re = new RegExp(`@(${names.map((x) => esc(x.name)).sort((a, b) => b.length - a.length).join('|')})(?![\\p{L}\\p{N}_])`, 'giu');
+  const out = [];
+  let last = 0;
+  for (const hit of m.text.matchAll(re)) {
+    if (hit.index > last) out.push(m.text.slice(last, hit.index));
+    const who = names.find((x) => x.name.toLowerCase() === hit[1].toLowerCase());
+    out.push(h('span', { class: `mention${who?.uid === S.me?.uid ? ' me' : ''}` }, hit[0]));
+    last = hit.index + hit[0].length;
+  }
+  if (last < m.text.length) out.push(m.text.slice(last));
+  return out;
+}
+
+// "Forwarded from Ben" above a forwarded message.
+const fwdLabel = (m) => (m.fwd ? h('span', { class: 'fwd' }, icon('fwd'), `Forwarded from ${m.fwd.name}`) : null);
 
 // The quoted message at the top of a reply. Tapping it scrolls to the original.
 function quoteBlock(m) {
@@ -1672,6 +1845,40 @@ function buildBottom(sp, code, mode, onSent = () => {}) {
     counter.textContent = left <= 30 ? `${left}` : '';
     counter.className = `counter${left <= 0 ? ' over' : ''}`;
   };
+  // Tell the others you're typing (at most every 3 seconds, and never while editing).
+  const notifyTyping = () => {
+    if (!ta.value.trim() || S.editing.has(code) || S.conn !== 'online') return;
+    const now = Date.now();
+    if (now - (typedAt.get(code) ?? 0) < 3000) return;
+    typedAt.set(code, now);
+    net.send({ t: 'typing', space: code });
+  };
+
+  // After an "@", suggest people in the space whose names start with what you've typed.
+  const mentionBar = h('div', { class: 'mention-bar', role: 'listbox', 'aria-label': 'People to mention', hidden: true });
+  const paintMentions = () => {
+    const caret = ta.selectionStart ?? ta.value.length;
+    const at = ta.value.slice(0, caret).match(/(^|\s)@([^\s@]{0,24})$/u);
+    const partial = at?.[2].toLowerCase() ?? '';
+    const live = S.spaces.get(code) ?? sp;
+    const options = at ? live.members.filter((x) => x.uid !== S.me?.uid && x.name.toLowerCase().startsWith(partial)).slice(0, 6) : [];
+    mentionBar.hidden = !options.length;
+    mentionBar.replaceChildren(...options.map((x) => h('button', {
+      class: 'mention-opt',
+      type: 'button',
+      role: 'option',
+      onpointerdown: (e) => e.preventDefault(),
+      onclick: () => {
+        const start = caret - at[2].length - 1;
+        ta.value = `${ta.value.slice(0, start)}@${x.name} ${ta.value.slice(caret)}`;
+        const pos = start + x.name.length + 2;
+        ta.setSelectionRange(pos, pos);
+        ta.dispatchEvent(new Event('input'));
+        ta.focus({ preventScroll: true });
+      },
+    }, avatar(x.name, x.uid), h('span', {}, x.name))));
+  };
+
   const ctxBar = h('div', { class: 'ctx-bar', hidden: true });
   let ctxKey = '';
   function paintContext() {
@@ -1731,7 +1938,9 @@ function buildBottom(sp, code, mode, onSent = () => {}) {
     sendText(code, ta.value);
     ta.value = '';
     S.drafts.delete(code);
+    typedAt.delete(code);
     grow();
+    paintMentions();
     refresh();
     tap();
     onSent();
@@ -1746,9 +1955,13 @@ function buildBottom(sp, code, mode, onSent = () => {}) {
   });
   ta.addEventListener('input', () => {
     if (!S.editing.has(code)) S.drafts.set(code, ta.value); // an edit is not a draft
+    notifyTyping();
+    paintMentions();
     grow();
     refresh();
   });
+  ta.addEventListener('click', paintMentions);
+  ta.addEventListener('keyup', (e) => (e.key.startsWith('Arrow') ? paintMentions() : null));
   requestAnimationFrame(grow);
 
   const quick = rules.quick.length
@@ -1775,7 +1988,7 @@ function buildBottom(sp, code, mode, onSent = () => {}) {
     },
   }, h('div', { class: 'field-wrap' }, ta, counter), sendBtn);
 
-  return { nodes: [slowNote, quick, ctxBar, form].filter(Boolean), refresh };
+  return { nodes: [slowNote, quick, ctxBar, mentionBar, form].filter(Boolean), refresh };
 }
 
 function waitingView(code) {

@@ -64,7 +64,7 @@ test('a restart keeps spaces, roles, messages, pins, receipts, bans and mutes', 
   assert.equal(joined.space.rules.maxLen, 140);
   assert.deepEqual(joined.space.rules.quick, ['On my way']);
   assert.equal(joined.you.role, 'owner');
-  assert.equal(joined.pinned, 'm1');
+  assert.deepEqual(joined.pinned, ['m1']);
   assert.equal(joined.history.length, 1);
   assert.equal(joined.history[0].text, 'hello there');
   assert.deepEqual(joined.history[0].seenBy, ['Owner']);
