@@ -464,3 +464,21 @@ test('searching a space lists matching messages and jumps to the one you tap', a
   await w.click(w.one('.sheet .result'), 700);
   assert.equal(w.one('.sheet'), null, 'the sheet closes when you pick a result');
 });
+
+test('on a hosted site the browser gets a Wi-Fi guide, not a real switch; the app and Wi-Fi hosts do not', async () => {
+  const visible = async (bridge, info) => {
+    const { window } = await boot({ name: 'Ada', bridge, info });
+    const row = window.document.querySelector('.mode-row');
+    const web = [...row.querySelectorAll('.seg')].filter((s) => !s.hidden);
+    return { row, web, window };
+  };
+  const hosted = await visible(false, { public: true, home: true });
+  assert.equal(hosted.row.hidden, false, 'the switch shows on the hosted site');
+  assert.equal(hosted.web.length, 1);
+  [...hosted.web[0].querySelectorAll('button')].find((b) => b.textContent === 'On this Wi-Fi').click();
+  await new Promise((r) => realSetTimeout(r, 450));
+  assert.ok(hosted.window.document.querySelector('[aria-label="Join a Wi-Fi chat"]'), 'the guide opens');
+  assert.equal(hosted.web[0].querySelector('[aria-checked="true"]').textContent, 'Online', 'and it stays on Online');
+  assert.equal((await visible(false, { public: false })).row.hidden, true, 'a Wi-Fi host page has no switch');
+  assert.equal((await visible(true, {})).web.length, 1, 'the app keeps its real switch');
+});

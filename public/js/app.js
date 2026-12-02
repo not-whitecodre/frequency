@@ -846,6 +846,43 @@ function openBatterySheet() {
       }, 'Also turn on autostart (Xiaomi)')));
 }
 
+// A browser can't connect to a Wi-Fi host from a secure (https) page, so the way in is to open the
+// host's own page: scan its QR code, or type the address shown under it.
+function wifiGuideSheet() {
+  sheet('Join a Wi-Fi chat', (close) => {
+    const input = h('input', {
+      class: 'field',
+      id: 'wifi-host',
+      inputmode: 'url',
+      autocapitalize: 'none',
+      autocomplete: 'off',
+      spellcheck: 'false',
+      placeholder: '192.168.0.12:3000',
+      enterkeyhint: 'go',
+      autofocus: true,
+    });
+    return h('form', {
+      class: 'sheet-body',
+      onsubmit: (e) => {
+        e.preventDefault();
+        const typed = input.value.trim().replace(/^https?:\/\//i, '').replace(/\/.*$/, '');
+        if (!/^[a-z0-9.-]+(:\d{1,5})?$/i.test(typed)) return toast('Type the address shown under the host’s QR code.', 'bad');
+        const host = typed.includes(':') ? typed : `${typed}:3000`;
+        close();
+        location.href = `http://${host}/`;
+      },
+    },
+    h('h3', { class: 'sheet-title' }, 'Join a Wi-Fi chat'),
+    h('p', { class: 'sheet-text' }, 'A chat on your Wi-Fi runs on the host’s phone, so you open its page directly. Make sure you’re on the same Wi-Fi.'),
+    h('p', { class: 'sheet-text' }, 'Easiest: scan the QR code the host shows, with your camera. Or type the address shown under it.'),
+    h('label', { class: 'label-sm', for: 'wifi-host' }, 'Host address'),
+    input,
+    h('div', { class: 'sheet-actions' },
+      h('button', { class: 'btn ghost', type: 'button', onclick: close }, 'Cancel'),
+      h('button', { class: 'btn zap', type: 'submit' }, 'Open')));
+  });
+}
+
 function openOnlineSheet(onSaved) {
   sheet('Online server', (close) => {
     const input = h('input', {
@@ -1301,7 +1338,12 @@ function homeView() {
     modeSeg.set(S.mode); // a refused switch (no address yet) snaps back
   });
   const serverLine = h('button', { class: 'link server-link', type: 'button', onclick: () => openOnlineSheet() });
-  const modeRow = h('div', { class: 'mode-row', hidden: true }, modeSeg, serverLine);
+  // In a browser on the hosted site there's nothing to host, so "On this Wi-Fi" is a guide to joining one.
+  const webSeg = seg('Where to chat', [['local', 'On this Wi-Fi'], ['online', 'Online']], 'online', (v) => {
+    if (v === 'local') wifiGuideSheet();
+    webSeg.set('online');
+  });
+  const modeRow = h('div', { class: 'mode-row', hidden: true }, modeSeg, webSeg, serverLine);
   let railKey = '';
   let listKey = '';
   let listCodes = [];
@@ -1348,9 +1390,12 @@ function homeView() {
     backSlot.replaceChildren(...[homeLink()].filter(Boolean));
     heading.replaceChildren('What’s on', h('br'), online ? 'right now' : 'nearby');
     openLabel.textContent = online ? 'Open spaces' : 'Open nearby';
-    modeRow.hidden = !hostBridge();
+    const web = S.home && !hostBridge();
+    modeRow.hidden = !hostBridge() && !web;
+    modeSeg.hidden = !hostBridge();
+    webSeg.hidden = !web;
     modeSeg.set(S.mode);
-    serverLine.hidden = S.mode !== 'online' || Boolean(DEFAULT_ONLINE_URL);
+    serverLine.hidden = !hostBridge() || S.mode !== 'online' || Boolean(DEFAULT_ONLINE_URL);
     serverLine.textContent = S.onlineUrl ? `${S.onlineUrl.replace(/^https?:\/\//, '')} · change` : 'Set the server address';
 
     if (hostBridge() && S.mode === 'local') {
