@@ -36,6 +36,8 @@ async function until(fn, label, ms = 4000) {
 const find = (ws, t, pred = () => true) => () => ws.frames.find((f) => f.t === t && pred(f));
 const send = (ws, o) => ws.send(JSON.stringify(o));
 
+let a = null; // kept outside the try so a failure can still clean up
+let spaceCode = null;
 try {
   const t0 = Date.now();
   // The chat is at /app/ on every server (a hosted site has its home page at /).
@@ -49,7 +51,7 @@ try {
   const info = await (await fetch(`${base}/api/info`)).json();
   check('reports a join address', 'url' in info, info.url ?? 'no Wi-Fi address');
 
-  const a = await open();
+  a = await open();
   const b = await open();
   send(a, { t: 'hello', clientId: `contract-a-${t0}`, name: 'Ada' });
   send(b, { t: 'hello', clientId: `contract-b-${t0}`, name: 'Ben' });
@@ -59,6 +61,7 @@ try {
 
   send(a, { t: 'space.create', name: 'Contract check', rules: { acks: true } });
   const { space } = await until(find(a, 'joined'), 'space created');
+  spaceCode = space.code;
   check('creates a space with a valid code', /^[A-HJ-NP-Z2-9]{6}$/.test(space.code), space.code);
   await until(find(b, 'spaces', (f) => f.spaces.some((s) => s.code === space.code)), 'listing update');
   check('other client sees it in the live list', true);
@@ -114,5 +117,12 @@ try {
 } catch (e) {
   console.log(`FAIL  ${e.message}`);
   failures++;
+  // Whatever went wrong, don't leave a test space behind on a live server.
+  if (a?.readyState === 1 && spaceCode) {
+    const closing = new Promise((r) => a.once('close', r));
+    send(a, { t: 'space.delete', space: spaceCode });
+    a.close();
+    await Promise.race([closing, new Promise((r) => setTimeout(r, 3000))]);
+  }
 }
 process.exit(failures ? 1 : 0);
