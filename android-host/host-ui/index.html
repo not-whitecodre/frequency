@@ -35,7 +35,8 @@
   <button id="chat" class="ghost" disabled>Open chat</button>
   <p id="err" role="alert"></p>
   <script>
-    const Host = window.Capacitor.registerPlugin('Host');
+    // No bundler here, so use the plugin proxy Capacitor's native bridge injects.
+    const Host = window.Capacitor.Plugins.Host;
     const $ = (id) => document.getElementById(id);
     let running = false;
 
