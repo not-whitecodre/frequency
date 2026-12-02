@@ -887,8 +887,9 @@ async function openInvite(sp, { hosting = false } = {}) {
   const localUrl = S.info?.url ?? null;
   // Online: the link is the internet server's address. Local: this phone's Wi-Fi address.
   const base = online ? onlineBase() : (localUrl ?? location.origin);
-  const url = online ? base : localUrl;
-  const link = sp && url ? `${base}/#/s/${sp.info.code}` : url;
+  // An online server's home page is a landing page; the chat itself lives at /app/.
+  const url = online ? `${base}/app/` : localUrl;
+  const link = sp && url ? `${online ? `${base}/app/` : `${base}/`}#/s/${sp.info.code}` : url;
   const qrSrc = online ? `/qr.svg?u=${encodeURIComponent(link)}` : `/qr.svg?v=${Date.now()}`;
   sheet(hosting ? 'Hosting' : 'Invite people', (close) =>
     h('div', { class: 'sheet-body invite' },

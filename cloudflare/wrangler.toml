@@ -5,10 +5,11 @@ name = "frequency"
 main = "worker.js"
 compatibility_date = "2025-09-01"
 
-# The chat client. Files are served straight from Cloudflare's network and don't use up the
-# daily Worker request allowance; anything that isn't a file (/ws, /healthz, ...) reaches worker.js.
+# The site: the landing page at /, the chat at /app/, and the Android download. scripts/build-site.mjs
+# assembles it into dist-site/. Files are served straight from Cloudflare's network and don't use up
+# the daily Worker request allowance; anything that isn't a file (/ws, /healthz, ...) reaches worker.js.
 [assets]
-directory = "../public"
+directory = "../dist-site"
 
 # One object holds every space and WebSocket. The free plan only allows SQLite-backed objects.
 [[durable_objects.bindings]]
