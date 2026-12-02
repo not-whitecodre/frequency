@@ -119,15 +119,20 @@ test('the app in Online mode connects to the internet server with its own identi
   assert.equal(window.localStorage.getItem('fq.clientId.online'), 'online-secret');
 });
 
-test('Online mode asks for an address first when none is set', async () => {
+test('Online mode connects straight to the built-in server, with no address to type', async () => {
   const { errors, sockets, window, calls } = await boot({ name: 'Ada', bridge: true });
   assert.deepEqual(errors.map(String), []);
   const online = [...window.document.querySelectorAll('.seg button')].find((b) => b.textContent === 'Online');
   online.click();
   await new Promise((r) => setTimeout(r, 450));
-  assert.ok(window.document.querySelector('[aria-label="Online server"]'), 'the address sheet opened');
-  assert.deepEqual(calls, [], 'nothing switched yet');
-  assert.equal(sockets.length, 1, 'still only the local connection');
+  assert.equal(window.document.querySelector('[aria-label="Online server"]'), null, 'no address sheet');
+  assert.deepEqual(calls, [{ enabled: false }], 'hosting stopped');
+  assert.equal(sockets.at(-1).url, 'wss://frequency.wechat-with-ip.workers.dev/ws');
+});
+
+test('an address the person saved wins over the built-in one', async () => {
+  const { sockets } = await boot({ name: 'Ada', bridge: true, saved: { mode: 'online', onlineUrl: 'https://chat.example.com' } });
+  assert.equal(sockets[0].url, 'wss://chat.example.com/ws');
 });
 
 // The phone's own frame that says "connected": what the client waits for before nudging.

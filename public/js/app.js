@@ -3,6 +3,7 @@ import {
   toast, sheet, closeSheet, confirmSheet, copyText,
 } from './dom.js';
 import { Net } from './net.js';
+import { DEFAULT_ONLINE_URL } from './config.js';
 
 // ============================================================================
 // State
@@ -44,7 +45,7 @@ const initialMode = store.get('mode') === 'online' ? 'online' : 'local';
 
 const S = {
   mode: initialMode,
-  onlineUrl: store.get('onlineUrl') || '',
+  onlineUrl: store.get('onlineUrl') || DEFAULT_ONLINE_URL,
   public: false, // true when this page is served by an internet (public-mode) server
   clientId: store.get(keyFor('clientId', initialMode)) || newId(),
   name: store.get('name') || '',
@@ -1138,7 +1139,7 @@ function homeView() {
 
     const people = S.listing.reduce((n, s) => n + s.online, 0);
     if (S.me) sub.replaceChildren(h('b', {}, plural(S.listing.length, 'open space')), ` · ${plural(people, 'person', 'people')} active`);
-    else sub.replaceChildren('Looking for spaces on this network…');
+    else sub.replaceChildren(isOnline() ? 'Looking for spaces…' : 'Looking for spaces on this network…');
 
     // Before the first sync, show placeholders instead of a misleading "nothing here".
     if (!S.me) {
@@ -1180,7 +1181,7 @@ function homeView() {
     listKey = lk;
     listCodes = S.listing.map((s) => s.code);
     if (!S.listing.length) {
-      list.replaceChildren(h('div', { class: 'empty rise' }, h('b', {}, 'No open spaces on this network yet.'), h('p', {}, 'Start one, or ask someone for a code.')));
+      list.replaceChildren(h('div', { class: 'empty rise' }, h('b', {}, isOnline() ? 'No open spaces yet.' : 'No open spaces on this network yet.'), h('p', {}, 'Start one, or ask someone for a code.')));
       return;
     }
     list.replaceChildren(...S.listing.map((s, i) => {
