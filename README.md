@@ -1,8 +1,8 @@
 # Frequency
 
-Chat with everyone on the same Wi-Fi. No internet, no accounts, nothing to install for the people joining.
+Chat for people on the same Wi-Fi, with no internet, no accounts and nothing to install for the people joining. It can also run on an online server when you want to reach people who aren't in the same place.
 
-One device on the network runs Frequency (the **host**). Everyone else opens its address in their phone's browser, or scans its QR code, and they're in. It works on a router with no internet connection at all, or on a phone's own hotspot.
+One device on the network is the **host**. Everyone else opens its address in their phone's browser, or scans its QR code, and they're in. It works on a router with no internet connection at all.
 
 ## Why it exists
 
@@ -19,10 +19,34 @@ Plenty of places have a local network but no data: a hall, a lab, a workshop, an
   - Quick replies: one-tap buttons for things people say a lot
 - **Roles.** Owner, moderators and members. Moderators can mute, remove or ban members, approve join requests, and pin or remove messages.
 - **Built for flaky Wi-Fi.** Messages you send while disconnected are queued and sent when you're back. They're never duplicated, and your spaces come back automatically.
+- **Spaces survive restarts.** They're saved to disk on the host, so closing the app or rebooting the phone doesn't wipe them.
 
-## Run it
+## Ways to run it
 
-You need [Node.js](https://nodejs.org) 18 or newer on the host.
+| | Who hosts | Internet needed | Setup |
+| --- | --- | --- | --- |
+| **Android app** | A phone on the Wi-Fi | No | Install the app, open it |
+| **Node server** | Any computer on the Wi-Fi | No | `npm install`, `npm start` |
+| **Online server** | A container on the internet | Yes | See [DEPLOY.md](DEPLOY.md) |
+
+People joining never install anything. They scan the QR code or type the address in a browser.
+
+### Android host app
+
+The app in `android-host/` runs the whole server on the phone and opens straight into the chat.
+
+1. Connect the phone to the router (or turn on its hotspot).
+2. Open **Frequency**. Tap **Invite people** to show the QR code and address.
+3. Keep the phone charged. A notification shows while it's hosting, and the app keeps running with the screen off.
+4. On phones that stop background apps aggressively (Xiaomi, Oppo, Huawei and others), turn off battery optimisation for Frequency, or the host can be stopped when the screen is off.
+
+The app has a **Local / Online** switch. Local means this phone hosts on the Wi-Fi. Online connects the same screens to an online server you enter once, and stops hosting. Each server keeps its own identity.
+
+To build it, see [Building the Android app](#building-the-android-app).
+
+### Node server
+
+You need [Node.js](https://nodejs.org) 18 or newer.
 
 ```bash
 npm install      # once, while you still have internet
@@ -37,27 +61,19 @@ The host prints the address people should open, and a QR code:
     http://192.168.0.12:3000
 ```
 
-Inside the app, **Invite people** shows the same QR code on screen.
-
-### Options
-
-| Variable  | Default | What it does |
-| --------- | ------- | ------------ |
-| `PORT`    | `3000`  | Port to listen on. |
-| `HOST_IP` | auto    | Address to advertise, if auto-detection picks the wrong network (for example, on a laptop with VPN or VM adapters). |
+| Variable    | Default            | What it does |
+| ----------- | ------------------ | ------------ |
+| `PORT`      | `3000`             | Port to listen on. |
+| `HOST_IP`   | auto               | Address to advertise, if auto-detection picks the wrong network (for example, on a laptop with VPN or VM adapters). |
+| `DATA_FILE` | `data/state.json`  | Where spaces are saved. `none` for a throwaway server. |
 
 ```bash
 PORT=8080 HOST_IP=192.168.0.12 npm start
 ```
 
-### Hosting on an Android phone
+### Online server
 
-1. Install [Termux](https://termux.dev) from F-Droid.
-2. In Termux, run `pkg install nodejs git`, then clone or copy this folder and run `npm install`.
-3. Connect the phone to the router, or turn on its hotspot and have everyone join that.
-4. Run `npm start`. Keep the phone plugged in, and turn off battery optimisation for Termux so it isn't killed in the background. In Termux, `termux-wake-lock` keeps it running with the screen off.
-
-On an Android hotspot the host's address is usually `192.168.43.1`, and it stays the same every time.
+Run the Docker image on any host that gives you HTTPS and a persistent disk. Full steps, settings and a Fly.io example are in [DEPLOY.md](DEPLOY.md).
 
 ### Keep the address stable
 
@@ -65,21 +81,39 @@ Routers can hand the host a different IP each day. In the router's settings, res
 
 ## Good to know
 
-- **It's plain `http`.** Local networks don't have certificates, so browsers treat the page as insecure. Chat works fine, but browser features that need HTTPS (installing as an app, keeping the screen awake) aren't available. People can still add it to their home screen as a shortcut.
+- **Local mode is plain `http`.** Local networks don't have certificates, so browsers treat the page as insecure. Chat works fine, but browser features that need HTTPS (installing as an app, keeping the screen awake) aren't available. People can still add it to their home screen as a shortcut.
 - **The host must stay awake.** If the host sleeps or closes, everyone disconnects until it's back. Clients reconnect by themselves.
-- **Nothing is stored on disk.** Spaces and messages live in the host's memory and are gone when it restarts. Each space keeps its latest 200 messages.
+- **Each space keeps its latest 200 messages.** Spaces nobody has touched for 60 days are dropped when the host starts.
+- **A phone's own hotspot may refuse connections** from the devices using it on some phones. If joiners can't connect to a phone that's hosting on its own hotspot, connect the host and everyone else to a router instead.
 - **Phones may leave Wi-Fi with no internet.** If someone keeps dropping off, have them turn off "Switch to mobile data" or "Smart network switch". The in-app **Can't connect?** page walks through this.
 
 ## Development
 
 ```bash
 npm run dev      # restarts on file changes
-npm test         # hub, network and WebSocket tests
+npm test         # hub, network, WebSocket and client tests
+node scripts/contract.mjs http://127.0.0.1:3000   # end-to-end check against any running server
 ```
 
-- `server/hub.js` holds all chat logic: spaces, roles, rules and moderation. It's pure, with no sockets or timers, and is covered by `test/hub.test.js`. The wire protocol is documented at the top of the file.
+- `server/hub.js` holds all chat logic: spaces, roles, rules, moderation and saving. It's pure, with no Node imports, so the same file runs in Node and inside the Android app's QuickJS engine. The wire protocol is documented at the top of the file.
 - `server/app.js` wires the hub to HTTP and WebSockets, with a heartbeat to drop dead phones.
 - `server/network.js` picks the address to advertise, skipping Docker, VM and VPN adapters.
 - `public/` is the client: plain ES modules, no build step, with fonts bundled so it works offline.
+- `android-host/` is the Capacitor 8 app. A small Kotlin server serves `public/` and relays WebSockets, `hub.js` runs in QuickJS, and a foreground service keeps it alive.
+- `Dockerfile` and `deploy/` are for the online server.
+
+`scripts/contract.mjs` runs the same checks against the Node server, the Docker image or the phone (use `adb forward tcp:3000 tcp:3000` first).
+
+### Building the Android app
+
+You need the Android SDK and **JDK 21** (Capacitor 8 doesn't build with newer JDKs).
+
+```bash
+node android-host/scripts/prepare-assets.mjs          # bundles public/ and hub.js
+(cd android-host && npx cap sync android)
+cd android-host/android
+ANDROID_HOME=~/Android/Sdk JAVA_HOME=/path/to/jdk-21 ./gradlew assembleDebug
+adb install -r app/build/outputs/apk/debug/app-debug.apk
+```
 
 Fonts: [Bricolage Grotesque](https://github.com/ateliertriay/bricolage) and [DM Mono](https://github.com/googlefonts/dm-mono), both under the SIL Open Font License.
