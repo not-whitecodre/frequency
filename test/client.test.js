@@ -18,7 +18,7 @@ const realSetInterval = globalThis.setInterval;
 const trackedSetTimeout = (...a) => handles.add(realSetTimeout(...a)) && [...handles].at(-1);
 const trackedSetInterval = (...a) => handles.add(realSetInterval(...a)) && [...handles].at(-1);
 
-async function boot({ name, saved = {}, bridge = false } = {}) {
+async function boot({ name, saved = {}, bridge = false, host = {} } = {}) {
   const html = readFileSync('public/index.html', 'utf8').replace(/<script[^>]*src=[^>]*><\/script>/g, '');
   const dom = new JSDOM(html, { url: 'http://192.168.0.5:3000/', pretendToBeVisual: true });
   const { window } = dom;
@@ -36,7 +36,7 @@ async function boot({ name, saved = {}, bridge = false } = {}) {
   if (name) window.localStorage.setItem('fq.name', name);
   for (const [k, v] of Object.entries(saved)) window.localStorage.setItem(`fq.${k}`, v);
   const calls = [];
-  const Capacitor = bridge ? { Plugins: { Host: { setHosting: (a) => calls.push(a), quit() {} } } } : undefined;
+  const Capacitor = bridge ? { Plugins: { Host: { setHosting: (a) => calls.push(a), quit() {}, ...host } } } : undefined;
 
   const errors = [];
   window.addEventListener('error', (e) => errors.push(e.error ?? e.message));
@@ -128,4 +128,40 @@ test('Online mode asks for an address first when none is set', async () => {
   assert.ok(window.document.querySelector('[aria-label="Online server"]'), 'the address sheet opened');
   assert.deepEqual(calls, [], 'nothing switched yet');
   assert.equal(sockets.length, 1, 'still only the local connection');
+});
+
+// The phone's own frame that says "connected": what the client waits for before nudging.
+const ready = (socket) => {
+  socket.onopen?.();
+  socket.onmessage?.({ data: JSON.stringify({ t: 'ready', you: { uid: 'u1', name: 'Ada' }, spaces: [], mine: [] }) });
+};
+const wait = (ms) => new Promise((r) => realSetTimeout(r, ms));
+
+test('hosting phone asks once to be exempt from battery limits, and only once', async () => {
+  const asked = [];
+  const host = { batteryStatus: async () => ({ exempt: false, maker: 'xiaomi' }), requestBatteryExemption: () => asked.push('exempt'), openAutostart: () => asked.push('autostart') };
+  const { errors, sockets, window } = await boot({ name: 'Ada', bridge: true, host });
+  ready(sockets[0]);
+  await wait(2400);
+  assert.deepEqual(errors.map(String), []);
+  const sheet = window.document.querySelector('[aria-label="Keep hosting running"]');
+  assert.ok(sheet, 'the battery sheet opened');
+  assert.match(sheet.textContent, /Also turn on autostart/, 'Xiaomi gets the autostart link');
+  [...sheet.querySelectorAll('button')].find((b) => b.textContent === 'Allow').click();
+  assert.deepEqual(asked, ['exempt']);
+  assert.equal(window.localStorage.getItem('fq.batteryAsked'), '1');
+});
+
+test('no battery sheet when already exempt, already asked, or the host app is too old', async () => {
+  for (const [host, saved] of [
+    [{ batteryStatus: async () => ({ exempt: true, maker: 'samsung' }) }, {}],
+    [{ batteryStatus: async () => ({ exempt: false, maker: 'samsung' }) }, { batteryAsked: '1' }],
+    [{}, {}],
+  ]) {
+    const { errors, sockets, window } = await boot({ name: 'Ada', bridge: true, host, saved });
+    ready(sockets[0]);
+    await wait(2400);
+    assert.deepEqual(errors.map(String), []);
+    assert.equal(window.document.querySelector('[aria-label="Keep hosting running"]'), null);
+  }
 });

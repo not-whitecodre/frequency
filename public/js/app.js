@@ -156,6 +156,7 @@ function onFrame(f) {
       for (const code of [...S.spaces.keys()]) if (!mine.has(code)) S.spaces.delete(code);
       // The server already queued 'joined' for each of our spaces; once they land,
       // confirm pending requests and resend anything that never got an ack.
+      checkBattery();
       setTimeout(() => {
         for (const code of S.waiting.keys()) net.send({ t: 'space.join', space: code });
         for (const m of S.outbox.values()) {
@@ -689,6 +690,55 @@ function switchMode(mode) {
   toast(mode === 'online' ? 'Connected to the online server.' : 'Back on your Wi-Fi.');
 }
 
+// While this phone hosts, Android may stop the app to save battery and drop everyone. Ask once,
+// in plain words, to be exempt. Not shown again once allowed or dismissed (and not at all when the
+// host app is too old to know how to ask).
+let batteryChecked = false;
+async function checkBattery() {
+  const host = hostBridge();
+  if (batteryChecked || !host?.batteryStatus || S.mode !== 'local') return;
+  batteryChecked = true;
+  try {
+    const status = await host.batteryStatus();
+    S.batteryExempt = Boolean(status.exempt);
+    S.maker = String(status.maker ?? '');
+    if (status.exempt) return store.set('batteryAsked', '1');
+    if (store.get('batteryAsked') === '1') return;
+    setTimeout(() => {
+      if (S.mode === 'local' && !document.querySelector('.sheet-wrap')) openBatterySheet();
+    }, 2000);
+  } catch {
+    /* keep going: this is only a nudge */
+  }
+}
+
+function openBatterySheet() {
+  const host = hostBridge();
+  const phoneMaker = /xiaomi|redmi|poco/.test(S.maker ?? '');
+  store.set('batteryAsked', '1');
+  sheet('Keep hosting running', (close) =>
+    h('div', { class: 'sheet-body' },
+      h('h3', { class: 'sheet-title' }, 'Keep hosting running'),
+      h('p', { class: 'sheet-text' }, 'To save battery, Android can stop apps that run in the background. If it stops Frequency, everyone on your Wi-Fi is disconnected.'),
+      h('p', { class: 'sheet-text' }, 'Allow Frequency to run without battery limits so it keeps going with the screen off.'),
+      h('div', { class: 'sheet-actions' },
+        h('button', { class: 'btn ghost', type: 'button', onclick: close }, 'Not now'),
+        h('button', {
+          class: 'btn zap',
+          type: 'button',
+          onclick: () => {
+            close();
+            host?.requestBatteryExemption?.();
+            S.batteryExempt = true; // asked; Android remembers the answer
+          },
+        }, 'Allow')),
+      phoneMaker && h('button', {
+        class: 'link',
+        type: 'button',
+        onclick: () => host?.openAutostart?.(),
+      }, 'Also turn on autostart (Xiaomi)')));
+}
+
 function openOnlineSheet(onSaved) {
   sheet('Online server', (close) => {
     const input = h('input', {
@@ -862,6 +912,11 @@ async function openInvite(sp, { hosting = false } = {}) {
           onclick: async () => toast((await copyText(link ?? base)) ? 'Link copied.' : "Couldn't copy on this device."),
         }, icon('copy'), 'Copy link'),
         h('button', { class: 'btn zap', type: 'button', onclick: close }, 'Done')),
+      hosting && !online && S.batteryExempt === false && h('button', {
+        class: 'link',
+        type: 'button',
+        onclick: () => openBatterySheet(),
+      }, icon('bolt'), 'Keep hosting running'),
       hosting && !online && h('button', {
         class: 'link stop-link',
         type: 'button',
