@@ -127,7 +127,7 @@ test('Online mode connects straight to the built-in server, with no address to t
   await new Promise((r) => setTimeout(r, 450));
   assert.equal(window.document.querySelector('[aria-label="Online server"]'), null, 'no address sheet');
   assert.deepEqual(calls, [{ enabled: false }], 'hosting stopped');
-  assert.equal(sockets.at(-1).url, 'wss://frequency.wechat-with-ip.workers.dev/ws');
+  assert.equal(sockets.at(-1).url, 'wss://chat.frequencychat.workers.dev/ws');
 });
 
 test('an address the person saved wins over the built-in one', async () => {

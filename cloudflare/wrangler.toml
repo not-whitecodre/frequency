@@ -1,7 +1,7 @@
 # Frequency on Cloudflare's free plan. See DEPLOY.md.
 #   npx wrangler login          (once)
 #   npm run cf:deploy
-name = "frequency"
+name = "chat"
 main = "worker.js"
 compatibility_date = "2025-09-01"
 

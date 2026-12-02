@@ -23,7 +23,7 @@ curl https://<your-address>/healthz
 node scripts/contract.mjs https://<your-address>
 ```
 
-The Android app connects to a default online address without asking. It's set in `public/js/config.js` (currently this project's own deployment, `https://frequency.wechat-with-ip.workers.dev`); change it there if you deploy your own, then rebuild the app. People can also type a different address from the app's Online screen.
+The Android app connects to a default online address without asking. It's set in `public/js/config.js` (currently this project's own deployment, `https://chat.frequencychat.workers.dev`); change it there if you deploy your own, then rebuild the app. People can also type a different address from the app's Online screen.
 
 To try it on your computer first, run `npm run cf:dev` and open `http://127.0.0.1:8787`.
 
