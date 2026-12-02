@@ -47,6 +47,7 @@ const S = {
   mode: initialMode,
   onlineUrl: store.get('onlineUrl') || DEFAULT_ONLINE_URL,
   public: false, // true when this page is served by an internet (public-mode) server
+  home: false, // true when this site has a home page at / to go back to (a hosted site, not the app or a Wi-Fi host)
   clientId: store.get(keyFor('clientId', initialMode)) || newId(),
   name: store.get('name') || '',
   me: null,
@@ -72,6 +73,11 @@ const hostBridge = () => globalThis.Capacitor?.Plugins?.Host ?? null;
 const saveWaiting = () => store.set(keyFor('waiting', S.mode), JSON.stringify([...S.waiting]));
 
 // Online (internet) wording and behaviour apply on a public server's own page, and in the app's Online mode.
+// The way back to the site's home page, for people who opened the chat in a browser from it.
+const homeLink = (cls = '') => (S.home && !hostBridge()
+  ? h('a', { class: `round home-back ${cls}`.trim(), href: '/', 'aria-label': 'Back to the Frequency home page' }, icon('back'))
+  : null);
+
 const isOnline = () => S.public || (hostBridge() !== null && S.mode === 'online');
 // The web address people use to reach the online server.
 const onlineBase = () => (hostBridge() ? S.onlineUrl : location.origin);
@@ -1025,7 +1031,9 @@ const roleName = (role) => ({ owner: 'Owner', moderator: 'Moderator', member: 'M
 
 function welcomeView() {
   const input = h('input', { class: 'field big', id: 'name', maxlength: 24, autocomplete: 'nickname', placeholder: 'Your name', value: S.name, autofocus: true, enterkeyhint: 'go' });
+  const back = h('div', { class: 'back-slot' }); // filled by update(), once we know the site has a home page
   const el = h('main', { class: 'screen welcome' },
+    back,
     h('div', { class: 'welcome-mark' }, h('span', { class: 'brand-orb', 'aria-hidden': 'true' })),
     h('h1', {}, 'Frequency'),
     h('p', { class: 'lede' }, 'Chat with everyone on the same Wi-Fi. No internet, no sign-up, nothing to install.'),
@@ -1049,11 +1057,12 @@ function welcomeView() {
     input,
     h('button', { class: 'btn zap wide', type: 'submit' }, 'Continue')),
     h('a', { href: '#/help', class: 'link center' }, icon('help'), 'Can’t connect?'));
-  return { el };
+  return { el, update: () => back.replaceChildren(...[homeLink()].filter(Boolean)) };
 }
 
 function homeView() {
   const status = h('span');
+  const backSlot = h('span', { class: 'back-slot' });
   const meBtn = h('button', { class: 'me', type: 'button', onclick: openProfile });
   const sub = h('p');
   const rail = h('div', { class: 'rail' });
@@ -1079,7 +1088,7 @@ function homeView() {
   });
 
   const el = h('main', { class: 'screen home' },
-    h('div', { class: 'top' }, status, meBtn),
+    h('div', { class: 'top' }, h('div', { class: 'top-left' }, backSlot, status), meBtn),
     h('div', { class: 'hello' }, heading, sub),
     modeRow,
     h('div', { class: 'label' }, h('span', {}, 'Your spaces')),
@@ -1110,6 +1119,7 @@ function homeView() {
 
   function update() {
     const online = isOnline();
+    backSlot.replaceChildren(...[homeLink()].filter(Boolean));
     heading.replaceChildren('What’s on', h('br'), online ? 'right now' : 'nearby');
     openLabel.textContent = online ? 'Open spaces' : 'Open nearby';
     modeRow.hidden = !hostBridge();
@@ -1901,8 +1911,9 @@ setupPullToRefresh();
 fetch('/api/info', { cache: 'no-store' })
   .then((r) => r.json())
   .then((info) => {
-    if (info?.public) {
-      S.public = true;
+    if (info?.public || info?.home) {
+      S.public = Boolean(info.public);
+      S.home = Boolean(info.home);
       schedule();
     }
   })

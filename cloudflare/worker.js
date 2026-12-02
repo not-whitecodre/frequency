@@ -43,7 +43,7 @@ export default {
     if (url.pathname === '/ws') return room().fetch(request);
     if (url.pathname === '/healthz') return room().fetch(request);
     // There is no Wi-Fi address on a public server; the app uses its web address instead.
-    if (url.pathname === '/api/info') return Response.json({ url: null, urls: [], public: true }, { headers: SECURITY });
+    if (url.pathname === '/api/info') return Response.json({ url: null, urls: [], public: true, home: true }, { headers: SECURITY });
     if (url.pathname === '/qr.svg') {
       const link = url.searchParams.get('u');
       if (!link || !/^https?:\/\/[^\s<>"']{1,300}$/.test(link)) return new Response(null, { status: 400 });

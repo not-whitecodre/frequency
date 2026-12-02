@@ -18,7 +18,7 @@ const realSetInterval = globalThis.setInterval;
 const trackedSetTimeout = (...a) => handles.add(realSetTimeout(...a)) && [...handles].at(-1);
 const trackedSetInterval = (...a) => handles.add(realSetInterval(...a)) && [...handles].at(-1);
 
-async function boot({ name, saved = {}, bridge = false, host = {} } = {}) {
+async function boot({ name, saved = {}, bridge = false, host = {}, info = {} } = {}) {
   const html = readFileSync('public/index.html', 'utf8').replace(/<script[^>]*src=[^>]*><\/script>/g, '');
   const dom = new JSDOM(html, { url: 'http://192.168.0.5:3000/', pretendToBeVisual: true });
   const { window } = dom;
@@ -49,7 +49,7 @@ async function boot({ name, saved = {}, bridge = false, host = {} } = {}) {
     navigator: window.navigator, matchMedia: window.matchMedia, CSS: window.CSS, WebSocket: window.WebSocket,
     requestAnimationFrame: (fn) => trackedSetTimeout(() => fn(Date.now()), 16), cancelAnimationFrame: (h) => clearTimeout(h),
     setTimeout: trackedSetTimeout, setInterval: trackedSetInterval,
-    getComputedStyle: window.getComputedStyle.bind(window), fetch: async () => ({ json: async () => ({}) }),
+    getComputedStyle: window.getComputedStyle.bind(window), fetch: async () => ({ json: async () => info }),
     // DOM classes the client checks against (for example `x instanceof Node`).
     ...Object.fromEntries(['Node', 'Element', 'HTMLElement', 'Event', 'KeyboardEvent', 'MouseEvent', 'MutationObserver'].map((k) => [k, window[k]])),
   };
@@ -169,4 +169,19 @@ test('no battery sheet when already exempt, already asked, or the host app is to
     assert.deepEqual(errors.map(String), []);
     assert.equal(window.document.querySelector('[aria-label="Keep hosting running"]'), null);
   }
+});
+
+test('a hosted site with a home page gets a way back to it, but the app and Wi-Fi hosts do not', async () => {
+  const withHome = async (bridge) => {
+    const { errors, window } = await boot({ name: 'Ada', bridge, info: { public: true, home: true } });
+    assert.deepEqual(errors.map(String), []);
+    return window.document.querySelector('a.home-back');
+  };
+  const link = await withHome(false);
+  assert.ok(link, 'browser on a hosted site: back button shown');
+  assert.equal(link.getAttribute('href'), '/');
+  assert.match(link.getAttribute('aria-label'), /home page/);
+  assert.equal(await withHome(true), null, 'inside the Android app: no back button');
+  const { window } = await boot({ name: 'Ada', info: { public: false } });
+  assert.equal(window.document.querySelector('a.home-back'), null, 'a Wi-Fi host has no home page');
 });
