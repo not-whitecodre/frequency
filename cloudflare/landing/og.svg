@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630">
+  <defs>
+    <radialGradient id="hi" cx="28%" cy="22%" r="60%"><stop offset="0" stop-color="#8ff7dc"/><stop offset="1" stop-color="#8ff7dc" stop-opacity="0"/></radialGradient>
+    <radialGradient id="lo" cx="78%" cy="82%" r="65%"><stop offset="0" stop-color="#6b4dff"/><stop offset="1" stop-color="#6b4dff" stop-opacity="0"/></radialGradient>
+    <filter id="blur-lg" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="70"/></filter>
+    <filter id="blur-md" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="50"/></filter>
+  </defs>
+
+  <rect width="1200" height="630" fill="#0e0c14"/>
+  <circle cx="930" cy="170" r="230" fill="#7a5cff" opacity=".42" filter="url(#blur-lg)"/>
+  <circle cx="1010" cy="520" r="200" fill="#3fd6a6" opacity=".26" filter="url(#blur-md)"/>
+  <circle cx="120" cy="620" r="220" fill="#4a8dff" opacity=".16" filter="url(#blur-lg)"/>
+
+  <!-- the brand orb with its ring -->
+  <circle cx="950" cy="315" r="152" fill="#4a8dff"/>
+  <circle cx="950" cy="315" r="152" fill="url(#hi)"/>
+  <circle cx="950" cy="315" r="152" fill="url(#lo)"/>
+  <circle cx="950" cy="315" r="196" fill="none" stroke="#8fd9b6" stroke-width="10" stroke-opacity=".9"/>
+  <circle cx="950" cy="315" r="240" fill="none" stroke="#8fd9b6" stroke-width="3" stroke-opacity=".25"/>
+
+  <g font-family="Lato, 'Liberation Sans', 'DejaVu Sans', sans-serif">
+    <text x="76" y="246" font-size="38" font-weight="700" letter-spacing="6" fill="#8fd9b6">FREQUENCY</text>
+    <text x="72" y="352" font-size="92" font-weight="900" letter-spacing="-3" fill="#f4f1fa">Chat that works</text>
+    <text x="72" y="448" font-size="92" font-weight="900" letter-spacing="-3" fill="#f4f1fa">offline too.</text>
+    <text x="76" y="528" font-size="32" font-weight="500" fill="#c2bad3">Same Wi-Fi  ·  No accounts  ·  Nothing to install</text>
+  </g>
+</svg>

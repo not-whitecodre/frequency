@@ -190,3 +190,6 @@ code { display: block; margin-top: 4px; padding: 12px 14px; border-radius: 14px;
   .glow, .phone { animation: none; }
   .btn { transition: none; }
 }
+
+.credit { color: var(--text); font-weight: 600; text-underline-offset: 3px; }
+.foot a { min-height: 24px; }

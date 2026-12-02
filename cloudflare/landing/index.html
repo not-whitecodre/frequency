@@ -8,9 +8,23 @@
   <meta name="theme-color" content="#f5f3fa" media="(prefers-color-scheme: light)">
   <title>Frequency: chat that works when the internet doesn't</title>
   <meta name="description" content="Chat with everyone on the same Wi-Fi, with no internet, no accounts and nothing to install for the people joining. Or go online when you're apart.">
-  <meta property="og:title" content="Frequency: chat that works when the internet doesn't">
-  <meta property="og:description" content="One phone hosts on the Wi-Fi. Everyone else joins from their browser. No internet, no accounts.">
+  <link rel="canonical" href="{{SITE_URL}}/">
+
+  <!-- What shows when the link is shared (WhatsApp, X, LinkedIn, Slack, Telegram...). -->
+  <meta property="og:site_name" content="Frequency">
   <meta property="og:type" content="website">
+  <meta property="og:url" content="{{SITE_URL}}/">
+  <meta property="og:title" content="Frequency: chat that works when the internet doesn't">
+  <meta property="og:description" content="One phone hosts on the Wi-Fi. Everyone else joins from their browser. No internet, no accounts, nothing to install.">
+  <meta property="og:image" content="{{SITE_URL}}/og.png">
+  <meta property="og:image:type" content="image/png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Frequency: chat that works offline too. Same Wi-Fi, no accounts, nothing to install.">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Frequency: chat that works when the internet doesn't">
+  <meta name="twitter:description" content="One phone hosts on the Wi-Fi. Everyone else joins from their browser. No internet, no accounts, nothing to install.">
+  <meta name="twitter:image" content="{{SITE_URL}}/og.png">
   <link rel="icon" href="/icon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="/icon.svg">
   <link rel="preload" href="/fonts/bricolage-grotesque-latin.woff2" as="font" type="font/woff2" crossorigin>
@@ -125,7 +139,7 @@
 
   <footer class="wrap foot">
     <span class="brand small"><span class="orb" style="--h1:221;--h2:165;--h3:262" aria-hidden="true"></span>Frequency</span>
-    <span>Fonts: Bricolage Grotesque and DM Mono, under the SIL Open Font License.</span>
+    <span>© {{YEAR}} Frequency. Built by <a class="credit" href="https://codemi-portfolio.vercel.app/" target="_blank" rel="noopener">codemi</a></span>
   </footer>
 </body>
 </html>

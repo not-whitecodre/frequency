@@ -51,8 +51,27 @@ if (existsSync(apkSource)) {
   console.warn('Building without the Android download (--skip-apk).');
 }
 
+// The site's own address, for the tags that need a full web address (the share image). It's the
+// address the app connects to by default (public/js/config.js), unless SITE_URL says otherwise.
+const config = readFileSync(path.join(root, 'public/js/config.js'), 'utf8');
+const siteUrl = (process.env.SITE_URL ?? config.match(/DEFAULT_ONLINE_URL\s*=\s*'([^']*)'/)?.[1] ?? '').replace(/\/+$/, '');
+facts = { ...facts, SITE_URL: siteUrl, YEAR: String(new Date().getFullYear()) };
+
 const page = path.join(out, 'index.html');
 let html = readFileSync(page, 'utf8');
 for (const [key, value] of Object.entries(facts)) html = html.replaceAll(`{{${key}}}`, value);
 writeFileSync(page, html);
+
+// The chat page gets the same share tags, so an invite link (/app/#/s/CODE) shows a preview too.
+// (public/index.html stays free of them: the Wi-Fi hosts that serve it have no public address.)
+if (siteUrl) {
+  const appPage = path.join(out, 'app/index.html');
+  const tags = [
+    ['og:site_name', 'Frequency'], ['og:type', 'website'], ['og:url', `${siteUrl}/app/`], ['og:title', 'Join the chat on Frequency'],
+    ['og:description', 'Open the chat in your browser. No account, nothing to install.'], ['og:image', `${siteUrl}/og.png`],
+    ['og:image:width', '1200'], ['og:image:height', '630'], ['og:image:alt', 'Frequency: chat that works offline too.'],
+  ].map(([k, v]) => `  <meta property="${k}" content="${v}">`).join('\n');
+  const twitter = `  <meta name="twitter:card" content="summary_large_image">\n  <meta name="twitter:image" content="${siteUrl}/og.png">`;
+  writeFileSync(appPage, readFileSync(appPage, 'utf8').replace('</head>', `${tags}\n${twitter}\n</head>`));
+}
 console.log(`Built ${path.relative(process.cwd(), out) || out}${facts.APK_SHA ? ` (APK ${facts.APK_SIZE}, v${facts.APK_VERSION})` : ''}`);
