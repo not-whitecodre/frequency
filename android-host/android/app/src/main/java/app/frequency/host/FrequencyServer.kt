@@ -196,7 +196,8 @@ class FrequencyServer(private val context: Context, private val chat: Engine, va
   }
 
   private fun serveAsset(out: OutputStream, rawPath: String, keepAlive: Boolean, head: Boolean) {
-    val path = (if (rawPath == "/") "/index.html" else rawPath).removePrefix("/")
+    // The chat is at / here, and also at /app/ (the address online links and the installed web app use).
+    val path = (if (rawPath == "/" || rawPath == "/app" || rawPath == "/app/") "/index.html" else rawPath).removePrefix("/")
     if (path.contains("..") || path.contains('\\') || path.contains('\u0000')) {
       return respond(out, 404, "text/plain", "Not found".toByteArray(), keepAlive, head)
     }
