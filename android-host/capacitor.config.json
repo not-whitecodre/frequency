@@ -1,0 +1,6 @@
+{
+  "appId": "app.frequency.host",
+  "appName": "Frequency",
+  "webDir": "host-ui",
+  "android": { "allowMixedContent": false }
+}

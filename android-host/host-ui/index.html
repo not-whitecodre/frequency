@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Frequency</title>
+  <style>
+    :root { color-scheme: dark; --bg:#0e0c14; --card:#1c1826; --text:#f4f1fa; --muted:#958da9; --zap:#d7ff4a; --ink:#12140a; --live:#3ddc97; --bad:#ff6b6b; }
+    * { box-sizing: border-box; margin: 0; }
+    body { background: var(--bg); color: var(--text); font: 16px/1.5 system-ui, sans-serif; min-height: 100dvh; padding: 32px 20px; display: grid; align-content: start; gap: 16px; }
+    h1 { font-size: 40px; font-weight: 800; letter-spacing: -.04em; }
+    .card { background: var(--card); border-radius: 22px; padding: 18px; display: grid; gap: 6px; }
+    .k { font-size: 12px; text-transform: uppercase; letter-spacing: .12em; color: var(--muted); }
+    .url { font: 600 20px ui-monospace, monospace; word-break: break-all; }
+    .row { display: flex; align-items: center; gap: 8px; color: var(--muted); }
+    .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--muted); }
+    .on .dot { background: var(--live); box-shadow: 0 0 10px var(--live); }
+    button { font: 700 17px system-ui; min-height: 56px; border: 0; border-radius: 999px; background: var(--zap); color: var(--ink); }
+    button.ghost { background: var(--card); color: var(--text); }
+    button:disabled { opacity: .5; }
+    #err { color: var(--bad); min-height: 1.5em; }
+  </style>
+</head>
+<body>
+  <h1>Frequency</h1>
+  <div class="card" id="state">
+    <span class="k">Status</span>
+    <span class="row"><span class="dot"></span><span id="status">Stopped</span></span>
+  </div>
+  <div class="card">
+    <span class="k">People join at</span>
+    <span class="url" id="url">Start to get an address</span>
+  </div>
+  <button id="toggle">Start</button>
+  <button id="chat" class="ghost" disabled>Open chat</button>
+  <p id="err" role="alert"></p>
+  <script>
+    const Host = window.Capacitor.registerPlugin('Host');
+    const $ = (id) => document.getElementById(id);
+    let running = false;
+
+    function paint(s) {
+      running = s.running;
+      $('state').classList.toggle('on', running);
+      $('status').textContent = running ? `Running · ${s.connections} connected` : 'Stopped';
+      $('url').textContent = running ? (s.url ?? 'Running, but no Wi-Fi found. Join a Wi-Fi or turn on your hotspot.') : 'Start to get an address';
+      $('toggle').textContent = running ? 'Stop' : 'Start';
+      $('chat').disabled = !running;
+    }
+
+    $('toggle').onclick = async () => {
+      $('toggle').disabled = true;
+      $('err').textContent = '';
+      try {
+        paint(running ? await Host.stop() : await Host.start());
+      } catch (e) {
+        $('err').textContent = e.message || String(e);
+      } finally {
+        $('toggle').disabled = false;
+      }
+    };
+    $('chat').onclick = () => Host.openChat();
+
+    setInterval(async () => paint(await Host.status()), 1500);
+    Host.status().then(paint);
+  </script>
+</body>
+</html>

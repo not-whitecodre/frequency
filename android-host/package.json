@@ -1,0 +1,17 @@
+{
+  "name": "frequency-host",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Android host app for Frequency: runs the chat server on the phone.",
+  "type": "module",
+  "scripts": {
+    "prepare-assets": "node scripts/prepare-assets.mjs",
+    "sync": "npm run prepare-assets && npx cap sync android",
+    "apk": "npm run sync && cd android && JAVA_HOME=${FREQUENCY_JDK:-$JAVA_HOME} ./gradlew assembleDebug"
+  },
+  "dependencies": {
+    "@capacitor/android": "^8.6.3",
+    "@capacitor/cli": "^8.6.3",
+    "@capacitor/core": "^8.6.3"
+  }
+}
