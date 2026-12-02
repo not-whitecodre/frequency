@@ -27,7 +27,18 @@
 //   ready, spaces, joined, join.pending, join.request, left, kicked, closed,
 //   members, msg, ack, receipts, pinned, removed, rules, error
 
-import { randomBytes, randomInt, timingSafeEqual } from 'node:crypto';
+// Engine-neutral on purpose: no Node imports. The same file runs on the Node server
+// and inside QuickJS in the Android host app. Randomness is injected (`random`).
+
+// Default random source: Web Crypto, available in Node 19+ and browsers. QuickJS has
+// none, so the Android adapter passes its own source backed by Android's SecureRandom.
+const webRandom = {
+  bytes(n) {
+    const out = new Uint8Array(n);
+    globalThis.crypto.getRandomValues(out);
+    return out;
+  },
+};
 
 export const ROLES = ['member', 'moderator', 'owner'];
 const RANK = { member: 0, moderator: 1, owner: 2 };
@@ -75,10 +86,15 @@ export function cleanText(value, max) {
   return stripControl(value).replace(/\s+/g, ' ').trim().slice(0, max);
 }
 
+// Constant-time comparison, so response timing never hints at how much of a PIN matched.
 function safeEqual(a, b) {
-  const ab = Buffer.from(String(a));
-  const bb = Buffer.from(String(b));
-  return ab.length === bb.length && timingSafeEqual(ab, bb);
+  const x = String(a);
+  const y = String(b);
+  let diff = x.length ^ y.length;
+  for (let i = 0; i < Math.max(x.length, y.length); i++) {
+    diff |= (x.charCodeAt(i) || 0) ^ (y.charCodeAt(i) || 0);
+  }
+  return diff === 0;
 }
 
 // Validates and merges rule changes. Returns { rules } or { error }.
@@ -131,8 +147,9 @@ export function buildRules(input, base = DEFAULT_RULES) {
 }
 
 export class Hub {
-  constructor({ now = () => Date.now(), limits = {}, rate = { max: 8, perMs: 5000 } } = {}) {
+  constructor({ now = () => Date.now(), limits = {}, rate = { max: 8, perMs: 5000 }, random = webRandom } = {}) {
     this.now = now;
+    this.random = random;
     this.limits = { ...LIMITS, ...limits };
     this.rate = rate;
 
@@ -673,9 +690,18 @@ export class Hub {
     return 0;
   }
 
+  // Uniform integer in [0, max) without modulo bias (rejection sampling).
+  #randomInt(max) {
+    const limit = 256 - (256 % max);
+    for (;;) {
+      const [b] = this.random.bytes(1);
+      if (b < limit) return b % max;
+    }
+  }
+
   #newUid() {
     let uid;
-    do uid = randomBytes(4).toString('hex');
+    do uid = [...this.random.bytes(4)].map((b) => b.toString(16).padStart(2, '0')).join('');
     while (this.byUid.has(uid));
     return uid;
   }
@@ -684,7 +710,7 @@ export class Hub {
     let code;
     do {
       code = '';
-      for (let i = 0; i < 6; i++) code += CODE_ALPHABET[randomInt(CODE_ALPHABET.length)];
+      for (let i = 0; i < 6; i++) code += CODE_ALPHABET[this.#randomInt(CODE_ALPHABET.length)];
     } while (this.spaces.has(code));
     return code;
   }
