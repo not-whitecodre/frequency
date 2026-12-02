@@ -45,7 +45,9 @@ const initialMode = store.get('mode') === 'online' ? 'online' : 'local';
 
 const S = {
   mode: initialMode,
-  onlineUrl: store.get('onlineUrl') || DEFAULT_ONLINE_URL,
+  // The built-in address wins, so people can't end up pointed at the wrong server. Only a build with
+  // no default (config.js empty) lets the person type one.
+  onlineUrl: DEFAULT_ONLINE_URL || store.get('onlineUrl') || '',
   public: false, // true when this page is served by an internet (public-mode) server
   home: false, // true when this site has a home page at / to go back to (a hosted site, not the app or a Wi-Fi host)
   clientId: store.get(keyFor('clientId', initialMode)) || newId(),
@@ -1124,7 +1126,7 @@ function homeView() {
     openLabel.textContent = online ? 'Open spaces' : 'Open nearby';
     modeRow.hidden = !hostBridge();
     modeSeg.set(S.mode);
-    serverLine.hidden = S.mode !== 'online';
+    serverLine.hidden = S.mode !== 'online' || Boolean(DEFAULT_ONLINE_URL);
     serverLine.textContent = S.onlineUrl ? `${S.onlineUrl.replace(/^https?:\/\//, '')} · change` : 'Set the server address';
 
     if (hostBridge() && S.mode === 'local') {

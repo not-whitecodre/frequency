@@ -40,7 +40,7 @@ The app in `android-host/` runs the whole server on the phone and opens straight
 3. Keep the phone charged. A notification shows while it's hosting, and the app keeps running with the screen off.
 4. The first time it hosts, the app asks to run without battery limits, because phones that stop background apps aggressively (Xiaomi, Oppo, Huawei and others) can otherwise stop the host when the screen is off. On Xiaomi, Redmi and Poco it also links to the autostart switch. If you said "Not now", the **Hosting** sheet has a **Keep hosting running** link.
 
-The app has a **Local / Online** switch. Local means this phone hosts on the Wi-Fi. Online connects the same screens to an online server you enter once, and stops hosting. Each server keeps its own identity.
+The app has a **Local / Online** switch. Local means this phone hosts on the Wi-Fi. Online connects the same screens to the built-in online server, and stops hosting. Each server keeps its own identity.
 
 To build it, see [Building the Android app](#building-the-android-app).
 

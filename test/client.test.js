@@ -108,13 +108,12 @@ test('the app in Online mode connects to the internet server with its own identi
   const { errors, sockets, text, window } = await boot({
     name: 'Ada',
     bridge: true,
-    saved: { mode: 'online', onlineUrl: 'https://chat.example.com', clientId: 'local-secret', 'clientId.online': 'online-secret' },
+    saved: { mode: 'online', clientId: 'local-secret', 'clientId.online': 'online-secret' },
   });
   assert.deepEqual(errors.map(String), []);
-  assert.equal(sockets[0].url, 'wss://chat.example.com/ws', 'secure address -> wss');
+  assert.equal(sockets[0].url, 'wss://chat.frequencychat.workers.dev/ws', 'secure address -> wss');
   assert.match(text(), /right now/, 'online wording, not "nearby"');
-  assert.match(text(), /chat\.example\.com/, 'shows which server');
-  // The two servers must never share a secret device ID.
+    // The two servers must never share a secret device ID.
   assert.equal(window.localStorage.getItem('fq.clientId'), 'local-secret');
   assert.equal(window.localStorage.getItem('fq.clientId.online'), 'online-secret');
 });
@@ -130,9 +129,12 @@ test('Online mode connects straight to the built-in server, with no address to t
   assert.equal(sockets.at(-1).url, 'wss://chat.frequencychat.workers.dev/ws');
 });
 
-test('an address the person saved wins over the built-in one', async () => {
-  const { sockets } = await boot({ name: 'Ada', bridge: true, saved: { mode: 'online', onlineUrl: 'https://chat.example.com' } });
-  assert.equal(sockets[0].url, 'wss://chat.example.com/ws');
+test('the built-in server cannot be changed from the app, even by an old saved address', async () => {
+  const { errors, sockets, window } = await boot({ name: 'Ada', bridge: true, saved: { mode: 'online', onlineUrl: 'https://chat.example.com' } });
+  assert.deepEqual(errors.map(String), []);
+  assert.equal(sockets[0].url, 'wss://chat.frequencychat.workers.dev/ws', 'the saved address is ignored');
+  const line = window.document.querySelector('.server-link');
+  assert.equal(line.hidden, true, 'no "change" link');
 });
 
 // The phone's own frame that says "connected": what the client waits for before nudging.
