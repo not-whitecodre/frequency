@@ -1,11 +1,14 @@
+import path from 'node:path';
 import qrcode from 'qrcode-terminal';
 import { createApp } from './app.js';
 import { publicUrls } from './network.js';
 
 const port = Number(process.env.PORT) || 3000;
 const urls = () => publicUrls(port);
+// Spaces are saved here and reloaded on start. Set DATA_FILE=none for a throwaway server.
+const dataFile = process.env.DATA_FILE === 'none' ? null : path.resolve(process.env.DATA_FILE ?? 'data/state.json');
 
-const { server } = createApp({ urls });
+const { server, persist, restored } = createApp({ urls, stateFile: dataFile });
 
 server.on('error', (err) => {
   if (err.code === 'EADDRINUSE') {
@@ -19,6 +22,7 @@ server.on('error', (err) => {
 server.listen(port, '0.0.0.0', () => {
   const list = urls();
   console.log('\n  Frequency is running. No internet needed.\n');
+  if (dataFile) console.log(`  Saving to ${dataFile}${restored ? ` (restored ${restored} space${restored === 1 ? '' : 's'})` : ''}\n`);
   if (list.length === 0) {
     console.log("  No Wi-Fi or network found. Connect this device to the router (or turn on its hotspot), then restart.");
     console.log(`  On this device only: http://localhost:${port}\n`);
@@ -34,6 +38,7 @@ server.listen(port, '0.0.0.0', () => {
 
 for (const sig of ['SIGINT', 'SIGTERM']) {
   process.on(sig, () => {
+    persist.flush();
     server.close();
     process.exit(0);
   });

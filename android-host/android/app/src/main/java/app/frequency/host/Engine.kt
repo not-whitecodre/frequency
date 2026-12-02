@@ -20,6 +20,9 @@ class Engine(private val script: String) {
   private val random = SecureRandom()
   private var js: QuickJs? = null
 
+  /** Called (from the engine thread) whenever chat state changed and should be saved. */
+  @Volatile var onDirty: (() -> Unit)? = null
+
   private fun <T> onEngine(block: () -> T): T = executor.submit(Callable { block() }).get()
 
   /** Starts a fresh hub. Safe to call again after a stop: it wipes the previous run. */
@@ -30,6 +33,17 @@ class Engine(private val script: String) {
     }
     engine.evaluate("FrequencyEngine.init(${quote(seed())})", "init.js")
     Unit
+  }
+
+  /** Loads a previous run's state (call right after [start]). A bad file is ignored by the hub. */
+  fun restore(json: String) = onEngine {
+    js?.evaluate("FrequencyEngine.restore(${quote(json)})", "restore.js")
+    Unit
+  }
+
+  /** The state to save if anything changed since the last call, else null. */
+  fun takeSnapshot(): String? = onEngine {
+    (js?.evaluate("FrequencyEngine.takeSnapshot()", "snapshot.js") as? String)?.takeIf { it.isNotEmpty() }
   }
 
   fun message(conn: Long, text: String): List<Out> = onEngine { call("FrequencyEngine.message($conn, ${quote(text)})") }
@@ -45,6 +59,7 @@ class Engine(private val script: String) {
     val result = JSONObject(engine.evaluate(code, "call.js") as String)
     // The hub draws IDs and space codes from a pool of random bytes; refill it from SecureRandom.
     if (result.optBoolean("low")) engine.evaluate("FrequencyEngine.feed(${quote(seed())})", "feed.js")
+    if (result.optBoolean("dirty")) onDirty?.invoke()
     val out = result.getJSONArray("out")
     return List(out.length()) { i ->
       val pair = out.getJSONArray(i)

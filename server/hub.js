@@ -67,6 +67,7 @@ const LIMITS = {
   maxQuick: 12,
   maxQuickLen: 40,
   maxMuteMs: 24 * 60 * 60 * 1000,
+  pruneAfterMs: 60 * 24 * 60 * 60 * 1000, // spaces untouched for 60 days are dropped on restore
   defaultMuteMs: 10 * 60 * 1000,
 };
 
@@ -158,11 +159,23 @@ export class Hub {
     this.sessions = new Map(); //    conn -> user
     this.spaces = new Map(); //      code -> space
     this.memberships = new Map(); // clientId -> Set(code)
+
+    // True once something worth saving has changed. The host (Node server or Android app)
+    // polls takeSnapshot(), which clears it, and writes the result to disk.
+    this.dirty = false;
   }
+
+  #type = '';
 
   // ---- entry points ---------------------------------------------------------
 
   handle(conn, raw) {
+    this.#type = '';
+    this.#dispatch(conn, raw);
+    if (this.#type && this.#type !== 'space.list') this.dirty = true;
+  }
+
+  #dispatch(conn, raw) {
     let data;
     try {
       data = typeof raw === 'string' ? JSON.parse(raw) : raw;
@@ -172,6 +185,7 @@ export class Hub {
     if (!data || typeof data !== 'object' || typeof data.t !== 'string') {
       return this.#err(conn, 'bad_frame');
     }
+    this.#type = data.t;
     if (data.t === 'hello') return this.#hello(conn, data);
 
     const user = this.sessions.get(conn);
@@ -220,6 +234,162 @@ export class Hub {
     this.sessions.delete(conn);
     if (user.conn === conn) user.conn = null;
     this.#presenceFor(user);
+  }
+
+  // ---- persistence ----------------------------------------------------------
+  // Everything a restart must not lose: identities, spaces, roles, bans, messages, pins
+  // and receipts. Presence, rate limits and open sockets are deliberately not saved.
+
+  /** Returns the state to save if anything changed since the last call, else null. */
+  takeSnapshot() {
+    if (!this.dirty) return null;
+    this.dirty = false;
+    return this.snapshot();
+  }
+
+  snapshot() {
+    return {
+      v: 1,
+      savedAt: this.now(),
+      users: [...this.users.values()].map((u) => ({ clientId: u.clientId, uid: u.uid, name: u.name })),
+      spaces: [...this.spaces.values()].map((sp) => ({
+        code: sp.code,
+        name: sp.name,
+        description: sp.description,
+        rules: sp.rules,
+        pin: sp.pin,
+        ownerId: sp.ownerId,
+        createdAt: sp.createdAt,
+        touchedAt: sp.touchedAt,
+        pinned: sp.pinned,
+        banned: [...sp.banned],
+        members: [...sp.members].map(([clientId, m]) => ({ clientId, uid: m.uid, name: m.name, role: m.role, mutedUntil: m.mutedUntil, joinedAt: m.joinedAt })),
+        pending: [...sp.pending].map(([clientId, p]) => ({ clientId, uid: p.uid, name: p.name, at: p.at })),
+        history: sp.history,
+        seen: [...sp.seen].map(([id, who]) => [id, [...who]]),
+      })),
+    };
+  }
+
+  /**
+   * Loads a saved snapshot into a fresh hub. Never trusts the file: anything malformed is
+   * skipped rather than thrown, and rules/text are cleaned again. Returns how many
+   * spaces were restored.
+   */
+  restore(data) {
+    if (!data || data.v !== 1 || !Array.isArray(data.users) || !Array.isArray(data.spaces)) return 0;
+    if (this.sessions.size || this.spaces.size) throw new Error('restore() is only valid on an empty hub');
+    const str = (v, max) => cleanText(v, max);
+    const t = this.now();
+
+    for (const u of data.users) {
+      const clientId = str(u?.clientId, 64);
+      const uid = str(u?.uid, 16);
+      const name = str(u?.name, this.limits.maxName);
+      if (!clientId || !uid || !name || this.byUid.has(uid)) continue;
+      const user = { clientId, uid, name, conn: null, stamps: new Map() };
+      this.users.set(clientId, user);
+      this.byUid.set(uid, user);
+    }
+
+    for (const raw of data.spaces) {
+      const code = str(raw?.code, 12).toUpperCase();
+      const name = str(raw?.name, this.limits.maxSpaceName);
+      if (!code || name.length < 2 || this.spaces.has(code)) continue;
+      if (t - (Number(raw.touchedAt) || Number(raw.createdAt) || 0) > this.limits.pruneAfterMs) continue;
+
+      const built = buildRules(raw.rules);
+      const rules = built.error ? { ...DEFAULT_RULES, quick: [] } : built.rules;
+      const members = new Map();
+      for (const m of Array.isArray(raw.members) ? raw.members : []) {
+        const clientId = str(m?.clientId, 64);
+        const user = this.users.get(clientId);
+        if (!user || members.has(clientId) || !(m.role in RANK)) continue;
+        members.set(clientId, {
+          uid: user.uid,
+          name: user.name,
+          role: m.role,
+          mutedUntil: Number(m.mutedUntil) || 0,
+          lastPostAt: -Infinity,
+          joinedAt: Number(m.joinedAt) || t,
+        });
+      }
+      if (!members.size) continue;
+      // A space always has exactly one owner: repair it if the file says otherwise.
+      let ownerId = str(raw.ownerId, 64);
+      if (members.get(ownerId)?.role !== 'owner') {
+        ownerId = [...members].find(([, m]) => m.role === 'owner')?.[0] ?? [...members.keys()][0];
+      }
+      for (const [clientId, m] of members) m.role = clientId === ownerId ? 'owner' : m.role === 'owner' ? 'moderator' : m.role;
+
+      const pending = new Map();
+      for (const p of Array.isArray(raw.pending) ? raw.pending : []) {
+        const clientId = str(p?.clientId, 64);
+        const user = this.users.get(clientId);
+        if (user && !members.has(clientId)) pending.set(clientId, { uid: user.uid, name: user.name, at: Number(p.at) || t });
+      }
+
+      const history = [];
+      const byId = new Map();
+      for (const msg of Array.isArray(raw.history) ? raw.history : []) {
+        const id = str(msg?.id, 64);
+        const text = str(msg?.text, 1000);
+        const from = msg?.from;
+        if (!id || !text || byId.has(id) || typeof from?.uid !== 'string' || !Number.isFinite(msg.ts)) continue;
+        const clean = {
+          id,
+          space: code,
+          from: { uid: str(from.uid, 16), name: str(from.name, this.limits.maxName), role: from.role in RANK ? from.role : 'member' },
+          text,
+          quick: Boolean(msg.quick),
+          ts: msg.ts,
+        };
+        history.push(clean);
+        byId.set(id, clean);
+      }
+      history.splice(0, Math.max(0, history.length - this.limits.historyLimit));
+      for (const id of [...byId.keys()]) if (!history.some((m) => m.id === id)) byId.delete(id);
+
+      const seen = new Map();
+      for (const entry of Array.isArray(raw.seen) ? raw.seen : []) {
+        const [id, who] = Array.isArray(entry) ? entry : [];
+        if (!byId.has(id) || !Array.isArray(who)) continue;
+        seen.set(id, new Map(who.filter((w) => Array.isArray(w) && typeof w[0] === 'string').map(([uid, n]) => [uid, str(n, this.limits.maxName)])));
+      }
+
+      const space = {
+        code,
+        name,
+        description: str(raw.description, this.limits.maxDescription),
+        rules,
+        pin: rules.join === 'pin' ? str(raw.pin, 16) : '',
+        ownerId,
+        members,
+        pending,
+        banned: new Set((Array.isArray(raw.banned) ? raw.banned : []).map((b) => str(b, 64)).filter(Boolean)),
+        history,
+        byId,
+        seen,
+        pinned: byId.has(raw.pinned) ? raw.pinned : null,
+        createdAt: Number(raw.createdAt) || t,
+        touchedAt: Number(raw.touchedAt) || t,
+      };
+      this.spaces.set(code, space);
+      for (const clientId of members.keys()) {
+        let set = this.memberships.get(clientId);
+        if (!set) this.memberships.set(clientId, (set = new Set()));
+        set.add(code);
+      }
+    }
+    // Drop identities that no longer belong to any space so the file doesn't grow forever.
+    for (const [clientId, user] of [...this.users]) {
+      const inSpace = this.memberships.has(clientId) || [...this.spaces.values()].some((sp) => sp.pending.has(clientId) || sp.banned.has(clientId));
+      if (!inSpace) {
+        this.users.delete(clientId);
+        this.byUid.delete(user.uid);
+      }
+    }
+    return this.spaces.size;
   }
 
   // ---- identity -------------------------------------------------------------
@@ -297,6 +467,7 @@ export class Hub {
       seen: new Map(), // msg id -> Map(uid -> name)
       pinned: null,
       createdAt: this.now(),
+      touchedAt: this.now(),
     };
     this.spaces.set(space.code, space);
     this.#addMember(space, user, 'owner');
@@ -418,6 +589,7 @@ export class Hub {
       ts: t,
     };
     member.lastPostAt = t;
+    space.touchedAt = t;
     space.history.push(msg);
     space.byId.set(id, msg);
     while (space.history.length > this.limits.historyLimit) {
@@ -578,6 +750,7 @@ export class Hub {
     if (!set) this.memberships.set(user.clientId, (set = new Set()));
     set.add(space.code);
     space.pending.delete(user.clientId);
+    space.touchedAt = this.now();
   }
 
   #dropMember(space, clientId) {

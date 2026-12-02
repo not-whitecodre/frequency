@@ -5,13 +5,17 @@ import express from 'express';
 import QRCode from 'qrcode';
 import { WebSocketServer } from 'ws';
 import { Hub } from './hub.js';
+import { createPersister, loadState } from './persist.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 // Builds (but does not start) the HTTP + WebSocket server.
 // `urls` returns the addresses people can join on (first = best guess).
-export function createApp({ heartbeatMs = 15000, hubOptions = {}, urls = () => [] } = {}) {
+// `stateFile` makes spaces survive restarts; leave it out for a throwaway in-memory server.
+export function createApp({ heartbeatMs = 15000, hubOptions = {}, urls = () => [], stateFile = null, saveDelayMs = 1500 } = {}) {
   const hub = new Hub(hubOptions);
+  const restored = loadState(hub, stateFile);
+  const persist = createPersister(hub, stateFile, { delayMs: saveDelayMs });
   const app = express();
   app.disable('x-powered-by');
   app.use((_req, res, next) => {
@@ -52,7 +56,10 @@ export function createApp({ heartbeatMs = 15000, hubOptions = {}, urls = () => [
     };
     socket.isAlive = true;
     socket.on('pong', () => (socket.isAlive = true));
-    socket.on('message', (raw) => hub.handle(conn, raw.toString()));
+    socket.on('message', (raw) => {
+      hub.handle(conn, raw.toString());
+      persist.touch();
+    });
     socket.on('close', () => hub.disconnect(conn));
     socket.on('error', () => socket.terminate());
   });
@@ -69,7 +76,10 @@ export function createApp({ heartbeatMs = 15000, hubOptions = {}, urls = () => [
       socket.ping();
     }
   }, heartbeatMs);
-  server.on('close', () => clearInterval(beat));
+  server.on('close', () => {
+    clearInterval(beat);
+    persist.flush();
+  });
 
-  return { server, hub, wss };
+  return { server, hub, wss, persist, restored };
 }

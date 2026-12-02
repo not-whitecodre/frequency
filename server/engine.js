@@ -7,8 +7,11 @@
 //   message(connId, text)  -> result JSON   a frame arrived on a socket
 //   disconnect(connId)     -> result JSON   a socket closed
 //   stats()                -> JSON          { spaces, users }
+//   restore(json)          -> 'ok'          load saved state (call right after init)
+//   takeSnapshot()         -> JSON | ''     state to save if anything changed, else ''
 //
-// result JSON = { out: [[connId, frameText | null], ...], low: boolean }
+// result JSON = { out: [[connId, frameText | null], ...], low: boolean, dirty: boolean }
+// dirty means "state changed: call takeSnapshot() soon and write it to disk".
 //   frameText null means "close that socket" (a device reconnected elsewhere).
 
 import { Hub } from './hub.js';
@@ -54,7 +57,7 @@ function conn(id) {
 }
 
 function flush() {
-  const result = JSON.stringify({ out, low: pool.length < 512 });
+  const result = JSON.stringify({ out, low: pool.length < 512, dirty: hub.dirty });
   out = [];
   return result;
 }
@@ -71,6 +74,21 @@ export function disconnect(id) {
     conns.delete(id);
   }
   return flush();
+}
+
+// Loads a previous run's state. A corrupt or unfamiliar file is ignored, never fatal.
+export function restore(json) {
+  try {
+    hub.restore(JSON.parse(json));
+    return 'ok';
+  } catch {
+    return 'ignored';
+  }
+}
+
+export function takeSnapshot() {
+  const snapshot = hub.takeSnapshot();
+  return snapshot ? JSON.stringify(snapshot) : '';
 }
 
 export function stats() {

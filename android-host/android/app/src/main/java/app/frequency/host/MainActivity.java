@@ -42,6 +42,13 @@ public class MainActivity extends BridgeActivity {
   }
 
   @Override
+  public void onPause() {
+    // Make sure nothing is lost if Android kills the app while it is in the background.
+    HostRuntime.INSTANCE.flush();
+    super.onPause();
+  }
+
+  @Override
   public void onDestroy() {
     HostRuntime.INSTANCE.setOnStopped(null);
     super.onDestroy();
