@@ -529,6 +529,10 @@ html[data-nav="back"]::view-transition-new(root) { animation-name: vt-in-left; }
 .ptr.busy { background: var(--zap); color: var(--zap-ink); }
 .ptr.busy .ptr-ring { animation: spin .8s linear infinite; }
 .ptr.done { background: var(--live); color: #fff; }
+/* The finger-following rotation must not carry over: the checkmark is always upright. */
+.ptr.done .ptr-ring { transform: none; animation: ptr-pop .38s cubic-bezier(.3, 1.6, .5, 1) both; }
+.ptr.done .ic { width: 22px; height: 22px; stroke-width: 2.6; }
+@keyframes ptr-pop { from { transform: scale(.3); opacity: 0; } }
 
 /* Loading placeholders. */
 .skel {
