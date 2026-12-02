@@ -38,8 +38,10 @@ const send = (ws, o) => ws.send(JSON.stringify(o));
 
 try {
   const t0 = Date.now();
-  const page = await fetch(`${base}/`);
-  check('serves the chat client', page.ok && (await page.text()).includes('<title>Frequency</title>'));
+  // The chat is at /app/ on every server (a hosted site has its home page at /).
+  const page = await fetch(`${base}/app/`);
+  check('serves the chat client at /app/', page.ok && (await page.text()).includes('<title>Frequency</title>'));
+  check('serves a page at /', (await fetch(`${base}/`)).ok);
   for (const asset of ['/app.css', '/js/app.js', '/fonts/bricolage-grotesque-latin.woff2']) {
     const r = await fetch(base + asset);
     check(`serves ${asset}`, r.ok, r.headers.get('content-type') ?? '');

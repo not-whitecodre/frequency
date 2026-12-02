@@ -18,7 +18,7 @@ const realSetInterval = globalThis.setInterval;
 const trackedSetTimeout = (...a) => handles.add(realSetTimeout(...a)) && [...handles].at(-1);
 const trackedSetInterval = (...a) => handles.add(realSetInterval(...a)) && [...handles].at(-1);
 
-async function boot({ name, saved = {}, bridge = false, host = {} } = {}) {
+async function boot({ name, saved = {}, bridge = false, host = {}, info = {} } = {}) {
   const html = readFileSync('public/index.html', 'utf8').replace(/<script[^>]*src=[^>]*><\/script>/g, '');
   const dom = new JSDOM(html, { url: 'http://192.168.0.5:3000/', pretendToBeVisual: true });
   const { window } = dom;
@@ -49,7 +49,7 @@ async function boot({ name, saved = {}, bridge = false, host = {} } = {}) {
     navigator: window.navigator, matchMedia: window.matchMedia, CSS: window.CSS, WebSocket: window.WebSocket,
     requestAnimationFrame: (fn) => trackedSetTimeout(() => fn(Date.now()), 16), cancelAnimationFrame: (h) => clearTimeout(h),
     setTimeout: trackedSetTimeout, setInterval: trackedSetInterval,
-    getComputedStyle: window.getComputedStyle.bind(window), fetch: async () => ({ json: async () => ({}) }),
+    getComputedStyle: window.getComputedStyle.bind(window), fetch: async () => ({ json: async () => info }),
     // DOM classes the client checks against (for example `x instanceof Node`).
     ...Object.fromEntries(['Node', 'Element', 'HTMLElement', 'Event', 'KeyboardEvent', 'MouseEvent', 'MutationObserver'].map((k) => [k, window[k]])),
   };
@@ -119,15 +119,20 @@ test('the app in Online mode connects to the internet server with its own identi
   assert.equal(window.localStorage.getItem('fq.clientId.online'), 'online-secret');
 });
 
-test('Online mode asks for an address first when none is set', async () => {
+test('Online mode connects straight to the built-in server, with no address to type', async () => {
   const { errors, sockets, window, calls } = await boot({ name: 'Ada', bridge: true });
   assert.deepEqual(errors.map(String), []);
   const online = [...window.document.querySelectorAll('.seg button')].find((b) => b.textContent === 'Online');
   online.click();
   await new Promise((r) => setTimeout(r, 450));
-  assert.ok(window.document.querySelector('[aria-label="Online server"]'), 'the address sheet opened');
-  assert.deepEqual(calls, [], 'nothing switched yet');
-  assert.equal(sockets.length, 1, 'still only the local connection');
+  assert.equal(window.document.querySelector('[aria-label="Online server"]'), null, 'no address sheet');
+  assert.deepEqual(calls, [{ enabled: false }], 'hosting stopped');
+  assert.equal(sockets.at(-1).url, 'wss://chat.frequencychat.workers.dev/ws');
+});
+
+test('an address the person saved wins over the built-in one', async () => {
+  const { sockets } = await boot({ name: 'Ada', bridge: true, saved: { mode: 'online', onlineUrl: 'https://chat.example.com' } });
+  assert.equal(sockets[0].url, 'wss://chat.example.com/ws');
 });
 
 // The phone's own frame that says "connected": what the client waits for before nudging.
@@ -164,4 +169,19 @@ test('no battery sheet when already exempt, already asked, or the host app is to
     assert.deepEqual(errors.map(String), []);
     assert.equal(window.document.querySelector('[aria-label="Keep hosting running"]'), null);
   }
+});
+
+test('a hosted site with a home page gets a way back to it, but the app and Wi-Fi hosts do not', async () => {
+  const withHome = async (bridge) => {
+    const { errors, window } = await boot({ name: 'Ada', bridge, info: { public: true, home: true } });
+    assert.deepEqual(errors.map(String), []);
+    return window.document.querySelector('a.home-back');
+  };
+  const link = await withHome(false);
+  assert.ok(link, 'browser on a hosted site: back button shown');
+  assert.equal(link.getAttribute('href'), '/');
+  assert.match(link.getAttribute('aria-label'), /home page/);
+  assert.equal(await withHome(true), null, 'inside the Android app: no back button');
+  const { window } = await boot({ name: 'Ada', info: { public: false } });
+  assert.equal(window.document.querySelector('a.home-back'), null, 'a Wi-Fi host has no home page');
 });

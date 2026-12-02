@@ -187,7 +187,9 @@ test('PIN spaces require a pin to create and to join, and never leak it', () => 
   assert.equal(b.last('error').code, 'bad_pin');
   joinSpace(hub, b, code, { pin: '4321' });
   assert.ok(b.last('joined'));
-  assert.equal(JSON.stringify([...a.sent, ...b.sent]).includes('4321'), false);
+  // Look for the PIN as a whole value. A bare substring match would also trip over a timestamp or an
+  // ID that happens to contain those digits, which made this test fail about once in a hundred runs.
+  assert.equal(JSON.stringify([...a.sent, ...b.sent]).includes('"4321"'), false);
 });
 
 test('approval spaces queue requests; a moderator approves or denies', () => {

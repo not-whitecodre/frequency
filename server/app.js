@@ -54,6 +54,9 @@ export function createApp({
     res.type('image/svg+xml').set('Cache-Control', 'no-cache').send(await QRCode.toString(text, qrOptions));
   });
 
+  // The chat is at / here, but online links and the installed app use /app/ (a hosted site keeps a
+  // home page at /), so every server answers on both.
+  app.get(['/app', '/app/'], (_req, res) => res.sendFile(path.join(root, 'public', 'index.html')));
   app.use(express.static(path.join(root, 'public'), { maxAge: 0, extensions: ['html'] }));
 
   const server = createServer(app);

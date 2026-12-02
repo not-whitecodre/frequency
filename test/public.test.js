@@ -68,3 +68,13 @@ test('behind a proxy the real client address (X-Forwarded-For) is what counts', 
   [a, b, c].forEach((x) => x.ws.close());
   await done(app);
 });
+
+test('the chat is served at /app/ as well as at the root', async () => {
+  const app = await listen({});
+  for (const path of ['/', '/app', '/app/']) {
+    const r = await fetch(`${app.base}${path}`);
+    assert.equal(r.status, 200, path);
+    assert.match(await r.text(), /<title>Frequency<\/title>/, path);
+  }
+  await done(app);
+});
