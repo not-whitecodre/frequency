@@ -433,9 +433,16 @@ function render() {
     } else if (document.startViewTransition) {
       root.dataset.nav = dir;
       const t = document.startViewTransition(swap);
-      t.finished.finally(() => {
-        if (root.dataset.nav === dir) delete root.dataset.nav;
-      });
+      // Chrome aborts a transition when the viewport changes mid-way (the keyboard opening,
+      // rotating). That is harmless, but its promises reject, so each one is handled.
+      t.ready.catch(() => {});
+      t.updateCallbackDone.catch(() => {});
+      t.finished
+        .catch(() => {})
+        .finally(() => {
+          if (root.dataset.nav === dir) delete root.dataset.nav;
+          if (!view.el.isConnected && mounted === next) swap(); // never leave the screen empty
+        });
     } else {
       swap();
       view.el.classList.add(`enter-${dir}`);
