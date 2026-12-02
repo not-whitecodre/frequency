@@ -607,13 +607,19 @@ html[data-nav="back"]::view-transition-new(root) { animation-name: vt-in-left; }
 .m.flash .bubble, .mine.flash .bubble { animation: flash 1.4s ease; }
 @keyframes flash { 0%, 55% { box-shadow: 0 0 0 3px var(--zap); } 100% { box-shadow: 0 0 0 3px transparent; } }
 
-.reacts { display: flex; flex-wrap: wrap; gap: 4px; margin-top: -2px; }
-.m .reacts { grid-column: 2; }
-.mine .reacts { justify-content: flex-end; }
+/* The chips tuck up against the bottom edge of their bubble, overlapping it a little. */
+.m, .mine { row-gap: 0; }
+.reacts { display: flex; flex-wrap: wrap; gap: 4px; margin-top: -9px; position: relative; z-index: 1; }
+.m .reacts { grid-column: 2; padding-left: 10px; }
+.mine .reacts { justify-content: flex-end; padding-right: 10px; }
+.mine .status { margin-top: 3px; }
 .react {
-  display: inline-flex; align-items: center; gap: 5px; min-height: 32px; padding: 0 10px; border-radius: 999px;
-  background: var(--card); box-shadow: inset 0 0 0 1.5px var(--line); font-size: 14px;
+  display: inline-flex; align-items: center; gap: 4px; min-height: 28px; padding: 0 9px; border-radius: 999px;
+  background: var(--card); box-shadow: inset 0 0 0 1.5px var(--line), 0 1px 3px rgba(0, 0, 0, .12); font-size: 13.5px;
 }
+/* A 44px touch area around the small chip, without making it look bigger. */
+.react::after { content: ''; position: absolute; inset: -8px -4px; }
+.react { position: relative; }
 .react .n { font: 500 12px var(--mono); color: var(--text-2); }
 .react.mine { background: color-mix(in srgb, var(--zap) 22%, var(--card)); box-shadow: inset 0 0 0 1.5px var(--zap); }
 .react:active { transform: scale(.94); }
