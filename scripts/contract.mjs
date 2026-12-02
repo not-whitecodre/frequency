@@ -80,8 +80,12 @@ try {
   check('drops oversized frames', true);
   check('still healthy afterwards', (await fetch(`${base}/healthz`)).ok);
 
+  // Clean up after ourselves, and wait for the close handshake so the delete is really sent
+  // (exiting straight away can drop it, which would leave a stray space on a live server).
+  const aClosed = new Promise((r) => a.once('close', r));
   send(a, { t: 'space.delete', space: space.code });
   a.close();
+  await Promise.race([aClosed, new Promise((r) => setTimeout(r, 3000))]);
   console.log(`\n${failures ? `${failures} check(s) failed` : 'All checks passed'} in ${Date.now() - t0} ms against ${base}`);
 } catch (e) {
   console.log(`FAIL  ${e.message}`);

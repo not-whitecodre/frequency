@@ -73,7 +73,7 @@ PORT=8080 HOST_IP=192.168.0.12 npm start
 
 ### Online server
 
-Run the Docker image on any host that gives you HTTPS and a persistent disk. Full steps, settings and a Fly.io example are in [DEPLOY.md](DEPLOY.md).
+Deploy it free on Cloudflare (`npm run cf:deploy`), or run the Docker image on any host that gives you HTTPS and a persistent disk. Full steps are in [DEPLOY.md](DEPLOY.md).
 
 ### Keep the address stable
 

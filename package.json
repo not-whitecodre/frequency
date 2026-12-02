@@ -11,7 +11,9 @@
     "start": "node server/index.js",
     "dev": "node --watch server/index.js",
     "test": "node --test",
-    "build:engine": "node scripts/build-engine.mjs"
+    "build:engine": "node scripts/build-engine.mjs",
+    "cf:dev": "wrangler dev -c cloudflare/wrangler.toml",
+    "cf:deploy": "wrangler deploy -c cloudflare/wrangler.toml"
   },
   "dependencies": {
     "express": "^4.22.3",
@@ -21,6 +23,7 @@
   },
   "devDependencies": {
     "esbuild": "^0.25.12",
-    "jsdom": "^26.1.0"
+    "jsdom": "^26.1.0",
+    "wrangler": "^4.170.0"
   }
 }
