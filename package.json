@@ -13,7 +13,7 @@
     "test": "node --test",
     "build:engine": "node scripts/build-engine.mjs",
     "cf:dev": "node scripts/build-site.mjs --skip-apk && wrangler dev -c cloudflare/wrangler.toml",
-    "cf:deploy": "node scripts/build-site.mjs && wrangler deploy -c cloudflare/wrangler.toml",
+    "cf:deploy": "node scripts/build-site.mjs && wrangler deploy -c cloudflare/wrangler.toml --var BUILD:$(date +%s)",
     "build:site": "node scripts/build-site.mjs"
   },
   "dependencies": {

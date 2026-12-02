@@ -7,5 +7,5 @@
   <circle cx="256" cy="256" r="150" fill="#4a8dff"/>
   <circle cx="256" cy="256" r="150" fill="url(#a)"/>
   <circle cx="256" cy="256" r="150" fill="url(#b)"/>
-  <circle cx="256" cy="256" r="196" fill="none" stroke="#d7ff4a" stroke-width="14" stroke-opacity=".9"/>
+  <circle cx="256" cy="256" r="196" fill="none" stroke="#8fd9b6" stroke-width="14" stroke-opacity=".9"/>
 </svg>

@@ -33,6 +33,8 @@ To try it on your computer first, run `npm run cf:dev` and open `http://127.0.0.
 - When a daily limit runs out, chat operations fail until it resets at 00:00 UTC. Nothing is lost.
 - If you outgrow it, Cloudflare's paid plan starts at a few dollars a month with no code changes.
 
+**Deploys restart the chat object.** Cloudflare keeps a Durable Object on its old code while anyone is connected, so `cf:deploy` stamps each deploy and the object restarts itself when it sees a newer stamp. People are disconnected for a moment and reconnect on their own; saved spaces are kept.
+
 **Settings** are in `cloudflare/wrangler.toml`: `MAX_PER_IP` (connections per address) and `MAX_SPACES`. People's real addresses come from Cloudflare's own header, so there is no `TRUST_PROXY` here.
 
 **Different from the Docker server:** dead connections (a phone that left the Wi-Fi without saying goodbye) are noticed when Cloudflare closes them, not by a 15-second ping, so someone may show as online a little longer.

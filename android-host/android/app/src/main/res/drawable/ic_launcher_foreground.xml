@@ -19,5 +19,5 @@
           android:startColor="#E66B4DFF" android:endColor="#006B4DFF" />
     </aapt:attr>
   </path>
-  <path android:pathData="M54,26 a28,28 0 1 1 0,56 a28,28 0 1 1 0,-56" android:strokeColor="#D7FF4A" android:strokeWidth="3" android:fillColor="#00000000" />
+  <path android:pathData="M54,26 a28,28 0 1 1 0,56 a28,28 0 1 1 0,-56" android:strokeColor="#8fd9b6" android:strokeWidth="3" android:fillColor="#00000000" />
 </vector>
