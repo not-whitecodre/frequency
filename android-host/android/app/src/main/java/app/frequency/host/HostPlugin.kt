@@ -33,6 +33,7 @@ class HostPlugin : Plugin() {
   /** Stops hosting and closes the app. Everyone connected is disconnected. */
   @PluginMethod
   fun quit(call: PluginCall) {
+    context.stopService(android.content.Intent(context, HostService::class.java))
     HostRuntime.stop()
     call.resolve()
     activity.runOnUiThread { activity.finishAndRemoveTask() }

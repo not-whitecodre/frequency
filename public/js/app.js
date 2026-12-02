@@ -1553,5 +1553,134 @@ const VIEWS = { welcome: welcomeView, home: homeView, chat: chatView, people: pe
 // Boot
 // ============================================================================
 
+// ============================================================================
+// Pull to refresh
+// ============================================================================
+// Pull down at the top of the home or people screen to re-sync. Chrome's own
+// pull-to-refresh would reload the whole page, so the app blocks that (overscroll-behavior)
+// and offers this instead: it reconnects if the link dropped, then asks the host for a
+// fresh copy of every space and the nearby list.
+
+function refreshNow() {
+  if (S.conn !== 'online') {
+    net.attempt = 0;
+    net.connect();
+    net.check();
+    return;
+  }
+  net.send({ t: 'hello', clientId: S.clientId, name: S.name });
+}
+
+function setupPullToRefresh() {
+  const spinner = h('span', { class: 'ptr-ring' }, icon('retry'));
+  const bubble = h('div', { class: 'ptr', 'aria-hidden': 'true' }, spinner);
+  document.body.append(bubble);
+
+  const THRESHOLD = 72;
+  const MAX = 128;
+  let startX = 0;
+  let startY = 0;
+  let pull = 0;
+  let tracking = false;
+  let armed = false;
+  let crossed = false;
+  let busy = false;
+  let scroller = null;
+
+  const atTop = () => (scroller ? scroller.scrollTop <= 0 : (window.scrollY || document.documentElement.scrollTop) <= 0);
+  const eligible = () => (mounted?.name === 'home' || mounted?.name === 'people') && !document.querySelector('.sheet-wrap');
+
+  function paint(y) {
+    const progress = Math.min(1, y / THRESHOLD);
+    bubble.style.setProperty('--pull', `${y}px`);
+    bubble.style.setProperty('--progress', String(progress));
+    bubble.style.setProperty('--turn', `${progress * 300}deg`);
+  }
+
+  function settle() {
+    bubble.classList.remove('dragging', 'ready', 'busy', 'done');
+    bubble.classList.add('settling');
+    paint(0);
+    setTimeout(() => spinner.replaceChildren(icon('retry')), 300);
+    setTimeout(() => bubble.classList.remove('settling'), 320);
+    busy = false;
+  }
+
+  async function run() {
+    busy = true;
+    bubble.classList.remove('dragging', 'ready');
+    bubble.classList.add('settling', 'busy');
+    paint(THRESHOLD * 0.85);
+    refreshNow();
+    await new Promise((r) => setTimeout(r, 900));
+    // Still offline after a moment: say so instead of pretending it worked.
+    if (S.conn !== 'online') {
+      toast("Still can't reach the host. Check you're on the same Wi-Fi.", 'bad');
+      return settle();
+    }
+    bubble.classList.remove('busy');
+    bubble.classList.add('done');
+    spinner.replaceChildren(icon('check'));
+    tap(12);
+    await new Promise((r) => setTimeout(r, 420));
+    settle();
+  }
+
+  document.addEventListener('touchstart', (e) => {
+    if (busy || e.touches.length !== 1 || !eligible()) return;
+    scroller = e.target.closest?.('.scroll') ?? null;
+    if (!atTop()) return;
+    startX = e.touches[0].clientX;
+    startY = e.touches[0].clientY;
+    tracking = true;
+    armed = false;
+    crossed = false;
+    pull = 0;
+  }, { passive: true });
+
+  document.addEventListener('touchmove', (e) => {
+    if (!tracking) return;
+    const dy = e.touches[0].clientY - startY;
+    const dx = e.touches[0].clientX - startX;
+    if (!armed) {
+      // A sideways swipe (the spaces rail) or an upward scroll is not a pull.
+      if ((Math.abs(dx) > 10 && Math.abs(dx) > Math.abs(dy)) || dy < -6) {
+        tracking = false;
+        return;
+      }
+      if (dy < 10) return;
+      if (!atTop()) {
+        tracking = false;
+        return;
+      }
+      armed = true;
+      bubble.classList.remove('settling');
+      bubble.classList.add('dragging');
+    }
+    e.preventDefault(); // take over the gesture from the page
+    pull = Math.min(MAX, (dy - 10) * 0.55);
+    paint(pull);
+    const ready = pull >= THRESHOLD;
+    if (ready !== crossed) {
+      crossed = ready;
+      bubble.classList.toggle('ready', ready);
+      if (ready) tap(10);
+    }
+  }, { passive: false });
+
+  const end = () => {
+    if (!tracking) return;
+    tracking = false;
+    if (!armed) return;
+    armed = false;
+    if (pull >= THRESHOLD) run();
+    else settle();
+  };
+  document.addEventListener('touchend', end, { passive: true });
+  document.addEventListener('touchcancel', end, { passive: true });
+}
+
+setupPullToRefresh();
+
 if (S.name) net.connect();
 render();

@@ -8,6 +8,9 @@ object HostRuntime {
   private var engine: Engine? = null
   private var server: FrequencyServer? = null
 
+  /** Called after hosting is stopped from outside the app window (the notification's Stop button). */
+  @Volatile var onStopped: Runnable? = null
+
   val running: Boolean get() = server != null
   val connections: Int get() = server?.connections ?: 0
 

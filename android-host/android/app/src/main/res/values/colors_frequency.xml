@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Launch background: matches the chat's light theme. -->
+    <color name="splash_bg">#F5F3FA</color>
+</resources>

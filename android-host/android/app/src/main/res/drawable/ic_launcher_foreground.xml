@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The Frequency mark: a glowing orb inside an electric ring. Drawn on a 108dp adaptive-icon canvas. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+  <path android:fillColor="#4A8DFF" android:pathData="M54,32 a22,22 0 1 1 0,44 a22,22 0 1 1 0,-44" />
+  <path android:pathData="M54,32 a22,22 0 1 1 0,44 a22,22 0 1 1 0,-44">
+    <aapt:attr name="android:fillColor">
+      <gradient android:type="radial" android:centerX="45" android:centerY="43" android:gradientRadius="26"
+          android:startColor="#E68FF7DC" android:endColor="#008FF7DC" />
+    </aapt:attr>
+  </path>
+  <path android:pathData="M54,32 a22,22 0 1 1 0,44 a22,22 0 1 1 0,-44">
+    <aapt:attr name="android:fillColor">
+      <gradient android:type="radial" android:centerX="65" android:centerY="67" android:gradientRadius="28"
+          android:startColor="#E66B4DFF" android:endColor="#006B4DFF" />
+    </aapt:attr>
+  </path>
+  <path android:pathData="M54,26 a28,28 0 1 1 0,56 a28,28 0 1 1 0,-56" android:strokeColor="#D7FF4A" android:strokeWidth="3" android:fillColor="#00000000" />
+</vector>

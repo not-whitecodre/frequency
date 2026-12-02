@@ -515,6 +515,21 @@ html[data-nav="back"]::view-transition-new(root) { animation-name: vt-in-left; }
 .reveal.open { grid-template-rows: 1fr; opacity: 1; }
 .reveal-inner { min-height: 0; overflow: hidden; padding: 0 2px 2px; margin: 0 -2px; }
 
+/* Pull to refresh: a circle that follows the finger, like native Android apps. */
+.ptr {
+  position: fixed; z-index: 30; left: 50%; top: calc(var(--safe-t) + 6px); width: 44px; height: 44px; margin-left: -22px;
+  border-radius: 50%; display: grid; place-items: center; pointer-events: none;
+  background: var(--card); color: var(--text-2); box-shadow: 0 6px 20px -6px rgba(0, 0, 0, .45), inset 0 0 0 1.5px var(--line);
+  --pull: 0px; --progress: 0; --turn: 0deg;
+  opacity: var(--progress); transform: translateY(calc(var(--pull) - 52px)) scale(calc(.6 + var(--progress) * .4));
+}
+.ptr.settling { transition: transform .3s cubic-bezier(.2, .8, .2, 1), opacity .3s ease; }
+.ptr .ptr-ring { display: grid; place-items: center; transform: rotate(var(--turn)); }
+.ptr.ready { background: var(--zap); color: var(--zap-ink); }
+.ptr.busy { background: var(--zap); color: var(--zap-ink); }
+.ptr.busy .ptr-ring { animation: spin .8s linear infinite; }
+.ptr.done { background: var(--live); color: #fff; }
+
 /* Loading placeholders. */
 .skel {
   display: block; border-radius: 999px;
