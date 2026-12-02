@@ -42,7 +42,8 @@
   --mono: "DM Mono", ui-monospace, Menlo, Consolas, monospace;
   --r-lg: 24px;
   --r-md: 16px;
-  --safe-b: env(safe-area-inset-bottom, 0px);
+  --safe-t: var(--safe-area-inset-top, env(safe-area-inset-top, 0px));
+  --safe-b: var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px));
 }
 
 @media (prefers-color-scheme: light) {
@@ -165,7 +166,7 @@ a { color: inherit; text-decoration: none; }
 
 /* ---------- welcome ---------- */
 
-.welcome { justify-content: flex-start; gap: 14px; padding: max(56px, 9vh) 20px calc(32px + var(--safe-b)); }
+.welcome { justify-content: flex-start; gap: 14px; padding: calc(max(56px, 9vh) + var(--safe-t)) 20px calc(32px + var(--safe-b)); }
 .welcome-mark { margin-bottom: 8px; }
 .brand-orb {
   display: block; width: 88px; height: 88px; border-radius: 50%;
@@ -179,7 +180,7 @@ a { color: inherit; text-decoration: none; }
 /* ---------- home ---------- */
 
 .home { padding-bottom: calc(24px + var(--safe-b)); }
-.top { display: flex; align-items: center; justify-content: space-between; padding: 16px 16px 0; }
+.top { display: flex; align-items: center; justify-content: space-between; padding: calc(16px + var(--safe-t)) 16px 0; }
 .me {
   width: 44px; height: 44px; border-radius: 50%; display: grid; place-items: center;
   font-weight: 800; color: #12101a; background: hsl(var(--hue, 40) 85% var(--av-l));
@@ -236,7 +237,7 @@ a { color: inherit; text-decoration: none; }
 /* ---------- chat ---------- */
 
 .chat { height: 100dvh; }
-.chat-head { display: flex; align-items: center; gap: 10px; padding: 12px 12px 10px; }
+.chat-head { display: flex; align-items: center; gap: 10px; padding: calc(12px + var(--safe-t)) 12px 10px; }
 .chat-head .t { flex: 1; min-width: 0; display: grid; text-align: left; min-height: 44px; align-content: center; }
 .chat-head h1 { font-size: 19px; font-weight: 750; letter-spacing: -.02em; line-height: 1.15; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .chat-head .sub { display: flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--text-3); }
@@ -304,14 +305,14 @@ a { color: inherit; text-decoration: none; }
 
 /* ---------- centered states ---------- */
 
-.center-screen { position: relative; justify-content: flex-start; align-items: center; text-align: center; gap: 14px; padding: max(96px, 14vh) 24px calc(32px + var(--safe-b)); }
+.center-screen { position: relative; justify-content: flex-start; align-items: center; text-align: center; gap: 14px; padding: calc(max(96px, 14vh) + var(--safe-t)) 24px calc(32px + var(--safe-b)); }
 .center-body { display: grid; justify-items: center; gap: 14px; }
 .center-screen h1 { font-size: 30px; font-weight: 800; letter-spacing: -.035em; line-height: 1.05; }
-.corner { position: absolute; top: 14px; left: 14px; }
+.corner { position: absolute; top: calc(14px + var(--safe-t)); left: 14px; }
 
 /* ---------- people / rules / help ---------- */
 
-.bar { display: flex; align-items: center; gap: 12px; padding: 12px 12px 4px; }
+.bar { display: flex; align-items: center; gap: 12px; padding: calc(12px + var(--safe-t)) 12px 4px; }
 .bar h1 { font-size: 19px; font-weight: 750; letter-spacing: -.02em; }
 .space-id { display: flex; align-items: center; gap: 14px; padding: 16px 4px 4px; }
 .space-id h2 { font-size: 26px; font-weight: 800; letter-spacing: -.035em; line-height: 1.05; }
@@ -425,10 +426,18 @@ a { color: inherit; text-decoration: none; }
 .invite-code small { color: var(--text-3); font-size: 12.5px; }
 .invite .sheet-actions { width: 100%; }
 
+/* ---------- hosting (Android host app) ---------- */
+
+.host-pill { cursor: pointer; padding-right: 10px; color: var(--text); transition: transform .14s cubic-bezier(.3, 1.4, .5, 1); }
+.host-pill:active { transform: scale(.95); }
+.host-pill .ic { width: 16px; height: 16px; color: var(--zap); }
+.host-stats { display: flex; align-items: center; gap: 8px; margin-top: 10px; font-size: 13.5px; font-weight: 650; color: var(--text-2); }
+.stop-link { justify-self: center; margin-top: 8px; color: var(--danger); }
+
 /* ---------- connection bar + toasts ---------- */
 
 .conn {
-  position: fixed; z-index: 40; top: 0; left: 0; right: 0; display: flex; align-items: center; justify-content: center; gap: 10px;
+  position: fixed; z-index: 40; top: var(--safe-t); left: 0; right: 0; display: flex; align-items: center; justify-content: center; gap: 10px;
   min-height: 34px; padding: 6px 12px; font-size: 13px; font-weight: 650;
   background: var(--warn); color: #1a1205;
 }
@@ -456,7 +465,7 @@ a { color: inherit; text-decoration: none; }
 /* While typing: get the floating button out of the way, and move toasts up top
    so they never cover the field or the keyboard. */
 body.typing .fab { opacity: 0; visibility: hidden; transition: none; }
-body.typing .toasts { top: calc(12px + env(safe-area-inset-top, 0px)); bottom: auto; }
+body.typing .toasts { top: calc(12px + var(--safe-t)); bottom: auto; }
 
 /* Screen changes: the View Transitions API slides between screens (Chrome, Safari 18+). */
 ::view-transition-old(root),

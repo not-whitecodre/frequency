@@ -5,122 +5,232 @@ import com.google.zxing.BarcodeFormat
 import com.google.zxing.EncodeHintType
 import com.google.zxing.qrcode.QRCodeWriter
 import com.google.zxing.qrcode.decoder.ErrorCorrectionLevel
-import io.ktor.http.ContentType
-import io.ktor.http.HttpStatusCode
-import io.ktor.server.application.ApplicationCall
-import io.ktor.server.application.install
-import io.ktor.server.cio.CIO
-import io.ktor.server.engine.EmbeddedServer
-import io.ktor.server.engine.embeddedServer
-import io.ktor.server.response.header
-import io.ktor.server.response.respond
-import io.ktor.server.response.respondBytes
-import io.ktor.server.response.respondText
-import io.ktor.server.routing.get
-import io.ktor.server.routing.routing
-import io.ktor.server.websocket.DefaultWebSocketServerSession
-import io.ktor.server.websocket.WebSockets
-import io.ktor.server.websocket.pingPeriod
-import io.ktor.server.websocket.timeout
-import io.ktor.server.websocket.webSocket
-import io.ktor.websocket.CloseReason
-import io.ktor.websocket.Frame
-import io.ktor.websocket.close
-import io.ktor.websocket.readText
+import java.io.BufferedInputStream
 import java.io.IOException
+import java.io.InputStream
+import java.io.OutputStream
+import java.net.InetSocketAddress
+import java.net.ServerSocket
+import java.net.Socket
+import java.net.SocketTimeoutException
+import java.security.MessageDigest
+import java.util.Base64
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledExecutorService
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
-import kotlin.time.Duration.Companion.seconds
 import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * The chat server on the phone: serves the web client from the app's assets and
- * relays WebSocket frames through the shared hub running in [Engine].
+ * The chat server on the phone: serves the web client from the app's assets and relays
+ * WebSocket frames through the shared hub running in [Engine].
+ *
+ * Deliberately small and dependency-free (plain sockets): it starts in milliseconds,
+ * which a full web framework does not on a mid-range phone.
  */
 class FrequencyServer(private val context: Context, private val chat: Engine, val port: Int) {
-  private var server: EmbeddedServer<*, *>? = null
-  private val sockets = ConcurrentHashMap<Long, DefaultWebSocketServerSession>()
+  private var listener: ServerSocket? = null
+  private val workers = Executors.newCachedThreadPool { r -> Thread(r, "frequency-conn").apply { isDaemon = true } }
+  private val heartbeat: ScheduledExecutorService = Executors.newSingleThreadScheduledExecutor { r -> Thread(r, "frequency-heartbeat").apply { isDaemon = true } }
+  private val sockets = ConcurrentHashMap<Long, WebSocketConnection>()
+  private val open = ConcurrentHashMap.newKeySet<Socket>()
   private val nextId = AtomicLong(1)
 
   val connections: Int get() = sockets.size
 
   fun start() {
-    server = embeddedServer(CIO, port = port, host = "0.0.0.0") {
-      install(WebSockets) {
-        pingPeriod = 15.seconds // phones drop off Wi-Fi silently; pings catch it
-        timeout = 30.seconds
-        maxFrameSize = 8L * 1024 // a message is a few hundred bytes
-      }
-      routing {
-        get("/healthz") { call.respondText(chat.stats(), ContentType.Application.Json) }
-        get("/api/info") {
-          val url = Network.url(port)
-          val body = JSONObject().put("url", url ?: JSONObject.NULL).put("urls", JSONArray(listOfNotNull(url)))
-          call.respondText(body.toString(), ContentType.Application.Json)
-        }
-        get("/qr.svg") {
-          val url = Network.url(port) ?: return@get call.respond(HttpStatusCode.NotFound)
-          call.response.header("Cache-Control", "no-cache")
-          call.respondText(qrSvg(url), ContentType.Image.SVG)
-        }
-        webSocket("/ws") {
-          val id = nextId.getAndIncrement()
-          sockets[id] = this
-          try {
-            for (frame in incoming) {
-              if (frame is Frame.Text) deliver(chat.message(id, frame.readText()))
-            }
-          } finally {
-            sockets.remove(id)
-            deliver(chat.disconnect(id))
-          }
-        }
-        get("/") { serveAsset(call, "index.html") }
-        get("/{path...}") { serveAsset(call, call.parameters.getAll("path").orEmpty().joinToString("/")) }
-      }
-    }.start(wait = false)
+    val server = ServerSocket().apply {
+      reuseAddress = true
+      bind(InetSocketAddress(port), 128) // wildcard: reachable from the Wi-Fi, not only this phone
+    }
+    listener = server
+    workers.execute { acceptLoop(server) }
+    // Phones drop off Wi-Fi without closing the socket. Pings keep the connection honest;
+    // a client that stops answering hits the read timeout and is removed.
+    heartbeat.scheduleWithFixedDelay({ sockets.values.forEach { it.ping() } }, 15, 15, TimeUnit.SECONDS)
   }
 
   fun stop() {
-    server?.stop(gracePeriodMillis = 300, timeoutMillis = 1500)
-    server = null
+    runCatching { listener?.close() }
+    listener = null
+    heartbeat.shutdownNow()
+    for (s in open.toList()) runCatching { s.close() }
+    open.clear()
     sockets.clear()
+    workers.shutdownNow()
   }
 
-  // Never suspend on a slow phone: queue the frame and move on.
-  private suspend fun deliver(out: List<Engine.Out>) {
-    for (o in out) {
-      val socket = sockets[o.conn] ?: continue
-      if (o.frame == null) socket.close(CloseReason(CloseReason.Codes.NORMAL, "Replaced by a newer connection"))
-      else socket.outgoing.trySend(Frame.Text(o.frame))
+  private fun acceptLoop(server: ServerSocket) {
+    while (!server.isClosed) {
+      val socket = try {
+        server.accept()
+      } catch (_: IOException) {
+        return
+      }
+      if (open.size >= MAX_CONNECTIONS) {
+        runCatching { socket.close() }
+        continue
+      }
+      open.add(socket)
+      try {
+        workers.execute {
+          try {
+            handle(socket)
+          } finally {
+            open.remove(socket)
+            runCatching { socket.close() }
+          }
+        }
+      } catch (_: Exception) {
+        open.remove(socket)
+        runCatching { socket.close() }
+      }
     }
   }
 
-  private suspend fun serveAsset(call: ApplicationCall, rawPath: String) {
-    val path = rawPath.ifEmpty { "index.html" }
-    if (path.contains("..") || path.startsWith("/")) return call.respond(HttpStatusCode.NotFound)
+  // ---- HTTP -----------------------------------------------------------------
+
+  private class Request(val method: String, val path: String, val headers: Map<String, String>)
+
+  private fun handle(socket: Socket) {
+    socket.tcpNoDelay = true
+    val input = BufferedInputStream(socket.getInputStream(), 8192)
+    val output = socket.getOutputStream()
+    try {
+      while (true) {
+        socket.soTimeout = IDLE_TIMEOUT_MS
+        val request = readRequest(input) ?: return
+        if (request.headers["upgrade"]?.equals("websocket", ignoreCase = true) == true) {
+          return upgrade(socket, input, output, request)
+        }
+        if (request.method != "GET" && request.method != "HEAD") return respond(output, 405, "text/plain", "Method not allowed".toByteArray(), close = true)
+        val keepAlive = !request.headers["connection"].equals("close", ignoreCase = true)
+        route(output, request, keepAlive)
+        if (!keepAlive) return
+      }
+    } catch (_: SocketTimeoutException) {
+      // Idle keep-alive connection: let it go.
+    } catch (_: IOException) {
+      // Peer closed or reset.
+    }
+  }
+
+  private fun readRequest(input: InputStream): Request? {
+    val first = readLine(input) ?: return null
+    val parts = first.split(' ')
+    if (parts.size < 3) return null
+    val headers = HashMap<String, String>()
+    var total = first.length
+    while (true) {
+      val line = readLine(input) ?: return null
+      if (line.isEmpty()) break
+      total += line.length
+      if (total > MAX_HEADER_BYTES || headers.size > 64) return null
+      val colon = line.indexOf(':')
+      if (colon > 0) headers[line.substring(0, colon).trim().lowercase()] = line.substring(colon + 1).trim()
+    }
+    val target = parts[1]
+    val path = target.substringBefore('?').substringBefore('#')
+    return Request(parts[0].uppercase(), path, headers)
+  }
+
+  private fun readLine(input: InputStream): String? {
+    val sb = StringBuilder()
+    while (true) {
+      val b = input.read()
+      if (b < 0) return if (sb.isEmpty()) null else sb.toString()
+      if (b == '\n'.code) return sb.toString().trimEnd('\r')
+      if (sb.length > 8192) return null
+      sb.append(b.toChar())
+    }
+  }
+
+  private fun route(out: OutputStream, request: Request, keepAlive: Boolean) {
+    val head = request.method == "HEAD"
+    when (request.path) {
+      "/healthz" -> respond(out, 200, "application/json; charset=utf-8", chat.stats().toByteArray(), keepAlive, head)
+      "/api/info" -> {
+        val url = Network.url(port)
+        val body = JSONObject().put("url", url ?: JSONObject.NULL).put("urls", JSONArray(listOfNotNull(url)))
+        respond(out, 200, "application/json; charset=utf-8", body.toString().toByteArray(), keepAlive, head)
+      }
+      "/qr.svg" -> {
+        val url = Network.url(port)
+        if (url == null) respond(out, 404, "text/plain", "No network".toByteArray(), keepAlive, head)
+        else respond(out, 200, "image/svg+xml; charset=utf-8", qrSvg(url).toByteArray(), keepAlive, head)
+      }
+      else -> serveAsset(out, request.path, keepAlive, head)
+    }
+  }
+
+  private fun serveAsset(out: OutputStream, rawPath: String, keepAlive: Boolean, head: Boolean) {
+    val path = (if (rawPath == "/") "/index.html" else rawPath).removePrefix("/")
+    if (path.contains("..") || path.contains('\\') || path.contains('\u0000')) {
+      return respond(out, 404, "text/plain", "Not found".toByteArray(), keepAlive, head)
+    }
     val bytes = try {
       context.assets.open("chat/$path").use { it.readBytes() }
-    } catch (e: IOException) {
-      return call.respond(HttpStatusCode.NotFound)
+    } catch (_: IOException) {
+      return respond(out, 404, "text/plain; charset=utf-8", "Not found".toByteArray(), keepAlive, head)
     }
-    call.response.header("X-Content-Type-Options", "nosniff")
-    call.response.header("Referrer-Policy", "no-referrer")
-    call.response.header("Cache-Control", "no-cache")
-    call.respondBytes(bytes, contentType(path))
+    respond(out, 200, contentType(path), bytes, keepAlive, head)
   }
 
-  private fun contentType(path: String): ContentType = when (path.substringAfterLast('.', "").lowercase()) {
-    "html" -> ContentType.Text.Html
-    "css" -> ContentType.Text.CSS
-    "js", "mjs" -> ContentType.Application.JavaScript
-    "json" -> ContentType.Application.Json
-    "webmanifest" -> ContentType("application", "manifest+json")
-    "svg" -> ContentType.Image.SVG
-    "png" -> ContentType.Image.PNG
-    "woff2" -> ContentType("font", "woff2")
-    else -> ContentType.Application.OctetStream
+  private fun respond(out: OutputStream, status: Int, type: String, body: ByteArray, keepAlive: Boolean = false, head: Boolean = false, close: Boolean = false) {
+    val reason = when (status) { 200 -> "OK"; 404 -> "Not Found"; 405 -> "Method Not Allowed"; 400 -> "Bad Request"; else -> "OK" }
+    val keep = keepAlive && !close
+    val header = "HTTP/1.1 $status $reason\r\n" +
+      "Content-Type: $type\r\n" +
+      "Content-Length: ${body.size}\r\n" +
+      "Cache-Control: no-cache\r\n" +
+      "X-Content-Type-Options: nosniff\r\n" +
+      "Referrer-Policy: no-referrer\r\n" +
+      "Connection: ${if (keep) "keep-alive" else "close"}\r\n\r\n"
+    out.write(header.toByteArray(Charsets.ISO_8859_1))
+    if (!head) out.write(body)
+    out.flush()
+  }
+
+  private fun contentType(path: String): String = when (path.substringAfterLast('.', "").lowercase()) {
+    "html" -> "text/html; charset=utf-8"
+    "css" -> "text/css; charset=utf-8"
+    "js", "mjs" -> "application/javascript; charset=utf-8"
+    "json" -> "application/json; charset=utf-8"
+    "webmanifest" -> "application/manifest+json; charset=utf-8"
+    "svg" -> "image/svg+xml; charset=utf-8"
+    "png" -> "image/png"
+    "woff2" -> "font/woff2"
+    else -> "application/octet-stream"
+  }
+
+  // ---- WebSocket ------------------------------------------------------------
+
+  private fun upgrade(socket: Socket, input: InputStream, output: OutputStream, request: Request) {
+    val key = request.headers["sec-websocket-key"]
+    if (request.path != "/ws" || key == null) return respond(output, 400, "text/plain", "Bad request".toByteArray(), close = true)
+    val accept = Base64.getEncoder().encodeToString(MessageDigest.getInstance("SHA-1").digest((key + WS_GUID).toByteArray(Charsets.ISO_8859_1)))
+    output.write(("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: $accept\r\n\r\n").toByteArray(Charsets.ISO_8859_1))
+    output.flush()
+    socket.soTimeout = WS_READ_TIMEOUT_MS
+
+    val id = nextId.getAndIncrement()
+    val connection = WebSocketConnection(id, socket, input, output) { text -> deliver(chat.message(id, text)) }
+    sockets[id] = connection
+    try {
+      connection.run()
+    } finally {
+      sockets.remove(id)
+      runCatching { deliver(chat.disconnect(id)) }
+    }
+  }
+
+  private fun deliver(out: List<Engine.Out>) {
+    for (o in out) {
+      val connection = sockets[o.conn] ?: continue
+      if (o.frame == null) connection.close(1000) else connection.sendText(o.frame)
+    }
   }
 
   private fun qrSvg(text: String): String {
@@ -130,5 +240,13 @@ class FrequencyServer(private val context: Context, private val chat: Engine, va
     for (y in 0 until m.height) for (x in 0 until m.width) if (m.get(x, y)) d.append("M$x ${y}h1v1h-1z")
     return """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${m.width} ${m.height}" shape-rendering="crispEdges">""" +
       """<rect width="100%" height="100%" fill="#fff"/><path fill="#0e0c14" d="$d"/></svg>"""
+  }
+
+  private companion object {
+    const val WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+    const val MAX_CONNECTIONS = 400
+    const val MAX_HEADER_BYTES = 16 * 1024
+    const val IDLE_TIMEOUT_MS = 15_000
+    const val WS_READ_TIMEOUT_MS = 45_000
   }
 }

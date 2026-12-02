@@ -2,5 +2,11 @@
   "appId": "app.frequency.host",
   "appName": "Frequency",
   "webDir": "host-ui",
-  "android": { "allowMixedContent": false }
+  "android": {
+    "allowMixedContent": false
+  },
+  "server": {
+    "url": "http://127.0.0.1:3000",
+    "cleartext": true
+  }
 }

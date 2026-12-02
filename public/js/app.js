@@ -55,6 +55,10 @@ const S = {
 };
 store.set('clientId', S.clientId);
 
+// Inside the Android host app, the page can reach native controls through Capacitor.
+// In a normal browser this is simply null and none of the hosting UI appears.
+const hostBridge = () => globalThis.Capacitor?.Plugins?.Host ?? null;
+
 const saveWaiting = () => store.set('waiting', JSON.stringify([...S.waiting]));
 
 const ERR = {
@@ -702,21 +706,30 @@ function pinSheet(code, name, retry = false) {
   });
 }
 
-async function openInvite(sp) {
-  if (!S.info) {
-    try {
-      S.info = await (await fetch('/api/info')).json();
-    } catch {
-      S.info = null;
-    }
+async function openInvite(sp, { hosting = false } = {}) {
+  // The address can change (new Wi-Fi), so ask every time.
+  try {
+    S.info = await (await fetch('/api/info', { cache: 'no-store' })).json();
+  } catch {
+    S.info = null;
   }
-  const url = S.info?.url ?? location.origin;
-  sheet('Invite people', (close) =>
+  try {
+    const health = await (await fetch('/healthz', { cache: 'no-store' })).json();
+    S.hostPeople = Math.max(0, (health.users ?? 1) - 1); // everyone except this phone's own chat
+  } catch {
+    S.hostPeople = 0;
+  }
+  const url = S.info?.url ?? null;
+  const base = url ?? location.origin;
+  sheet(hosting ? 'Hosting' : 'Invite people', (close) =>
     h('div', { class: 'sheet-body invite' },
-      h('h3', { class: 'sheet-title' }, 'Invite people'),
-      h('p', { class: 'sheet-text' }, 'They need to be on the same Wi-Fi as you. Then they scan this or open the link.'),
-      S.info?.url && h('img', { class: 'qr', src: '/qr.svg', alt: `QR code for ${url}`, width: 216, height: 216 }),
-      h('div', { class: 'url' }, url),
+      h('h3', { class: 'sheet-title' }, hosting ? 'You’re hosting' : 'Invite people'),
+      h('p', { class: 'sheet-text' }, url
+        ? (hosting ? 'Everyone on the same Wi-Fi can join your chat. They scan this or open the link.' : 'They need to be on the same Wi-Fi as you. Then they scan this or open the link.')
+        : 'No Wi-Fi found. Connect this phone to a Wi-Fi network (or turn on its hotspot), then open this again.'),
+      url && h('img', { class: 'qr', src: `/qr.svg?v=${Date.now()}`, alt: `QR code for ${url}`, width: 216, height: 216 }),
+      url && h('div', { class: 'url' }, url),
+      hosting && h('div', { class: 'host-stats' }, h('span', { class: 'dot online' }), `${S.hostPeople === 0 ? 'No one else' : plural(S.hostPeople, 'other person', 'other people')} connected`),
       sp && h('div', { class: 'invite-code' },
         h('span', {}, 'Space code'),
         h('b', {}, sp.info.code),
@@ -726,9 +739,20 @@ async function openInvite(sp) {
         h('button', {
           class: 'btn ghost',
           type: 'button',
-          onclick: async () => toast((await copyText(sp ? `${url}/#/s/${sp.info.code}` : url)) ? 'Link copied.' : "Couldn't copy on this device."),
+          onclick: async () => toast((await copyText(sp ? `${base}/#/s/${sp.info.code}` : base)) ? 'Link copied.' : "Couldn't copy on this device."),
         }, icon('copy'), 'Copy link'),
-        h('button', { class: 'btn zap', type: 'button', onclick: close }, 'Done'))));
+        h('button', { class: 'btn zap', type: 'button', onclick: close }, 'Done')),
+      hosting && h('button', {
+        class: 'link stop-link',
+        type: 'button',
+        onclick: () => confirmSheet({
+          title: 'Stop hosting?',
+          body: 'Everyone is disconnected and Frequency closes. Open it again whenever you want to host.',
+          action: 'Stop hosting',
+          danger: true,
+          onConfirm: () => hostBridge()?.quit(),
+        }),
+      }, icon('exit'), 'Stop hosting')));
 }
 
 function messageSheet(sp, m) {
@@ -899,7 +923,17 @@ function homeView() {
     h('button', { class: 'btn zap fab', type: 'button', onclick: openCreate }, icon('plus'), 'New space'));
 
   function update() {
-    status.replaceChildren(h('span', { class: 'pill' }, h('span', { class: `dot ${S.conn}` }), S.conn === 'online' ? 'On local network' : 'Connecting…'));
+    if (hostBridge()) {
+      const n = Math.max(0, S.listing.reduce((sum, sp) => sum + sp.online, 0));
+      status.replaceChildren(h('button', {
+        class: 'pill host-pill',
+        type: 'button',
+        onclick: () => openInvite(null, { hosting: true }),
+        'aria-label': 'You are hosting. Show the QR code to invite people',
+      }, h('span', { class: `dot ${S.conn}` }), S.conn === 'online' ? 'Hosting' : 'Starting…', icon('qr')));
+    } else {
+      status.replaceChildren(h('span', { class: 'pill' }, h('span', { class: `dot ${S.conn}` }), S.conn === 'online' ? 'On local network' : 'Connecting…'));
+    }
     meBtn.replaceChildren(S.name ? [...S.name][0].toUpperCase() : '?');
     meBtn.setAttribute('aria-label', `Your name: ${S.name}. Change it`);
     if (S.me) meBtn.style.setProperty('--hue', hue(S.me.uid));

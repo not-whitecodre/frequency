@@ -2,42 +2,41 @@ package app.frequency.host
 
 import app.cash.zipline.QuickJs
 import java.security.SecureRandom
+import java.util.concurrent.Callable
 import java.util.concurrent.Executors
-import kotlinx.coroutines.asCoroutineDispatcher
-import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
 /**
  * Runs the shared chat hub (server/hub.js, bundled as engine.js) inside QuickJS.
  *
  * The hub is pure: it takes a frame from a connection and returns what to send where.
- * Kotlin owns every socket. QuickJS is single-threaded, so all calls are confined to
- * one dedicated thread.
+ * Kotlin owns every socket. QuickJS is single-threaded, so every call runs on one
+ * dedicated thread; callers block until their call has finished.
  */
 class Engine(private val script: String) {
   data class Out(val conn: Long, val frame: String?) // frame == null means "close that socket"
 
   private val executor = Executors.newSingleThreadExecutor { r -> Thread(r, "frequency-engine") }
-  private val thread = executor.asCoroutineDispatcher()
   private val random = SecureRandom()
   private var js: QuickJs? = null
 
+  private fun <T> onEngine(block: () -> T): T = executor.submit(Callable { block() }).get()
+
   /** Starts a fresh hub. Safe to call again after a stop: it wipes the previous run. */
-  suspend fun start() = withContext(thread) {
+  fun start() = onEngine {
     val engine = js ?: QuickJs.create().also {
       it.evaluate(script, "engine.js")
       js = it
     }
     engine.evaluate("FrequencyEngine.init(${quote(seed())})", "init.js")
+    Unit
   }
 
-  suspend fun message(conn: Long, text: String): List<Out> =
-    withContext(thread) { call("FrequencyEngine.message($conn, ${quote(text)})") }
+  fun message(conn: Long, text: String): List<Out> = onEngine { call("FrequencyEngine.message($conn, ${quote(text)})") }
 
-  suspend fun disconnect(conn: Long): List<Out> =
-    withContext(thread) { call("FrequencyEngine.disconnect($conn)") }
+  fun disconnect(conn: Long): List<Out> = onEngine { call("FrequencyEngine.disconnect($conn)") }
 
-  suspend fun stats(): String = withContext(thread) {
+  fun stats(): String = onEngine {
     js?.evaluate("FrequencyEngine.stats()", "stats.js") as? String ?: "{\"spaces\":0,\"users\":0}"
   }
 

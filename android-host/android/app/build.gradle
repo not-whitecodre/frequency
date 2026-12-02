@@ -49,11 +49,9 @@ dependencies {
     androidTestImplementation "androidx.test.espresso:espresso-core:$androidxEspressoCoreVersion"
     implementation project(':capacitor-cordova-android-plugins')
 
-    // Frequency host: shared chat logic in QuickJS, served by Ktor.
+    // Frequency host: the shared chat logic runs in QuickJS; QR codes via ZXing.
+    // (The web server itself is plain sockets in FrequencyServer.kt.)
     implementation 'app.cash.zipline:zipline-android:1.28.0'
-    implementation 'io.ktor:ktor-server-cio:3.6.2'
-    implementation 'io.ktor:ktor-server-websockets:3.6.2'
-    implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0'
     implementation 'com.google.zxing:core:3.5.4'
 }
 
