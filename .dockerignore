@@ -1,0 +1,9 @@
+node_modules
+android-host
+design
+test
+data
+dist
+.git
+.gitignore
+*.md

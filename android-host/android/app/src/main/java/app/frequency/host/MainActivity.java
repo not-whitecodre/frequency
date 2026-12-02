@@ -24,7 +24,9 @@ public class MainActivity extends BridgeActivity {
       android.util.Log.e("Frequency", "Could not start the server", e);
     }
     // The foreground service keeps it running with the screen off or the app in the background.
-    ContextCompat.startForegroundService(this, new Intent(this, HostService.class));
+    if (HostPrefs.INSTANCE.hosting(this)) {
+      ContextCompat.startForegroundService(this, new Intent(this, HostService.class));
+    }
     // Stopping from the notification closes this window too.
     HostRuntime.INSTANCE.setOnStopped(() -> runOnUiThread(this::finishAndRemoveTask));
 

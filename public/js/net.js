@@ -3,7 +3,9 @@
 // network returns, and a watchdog that catches sockets that died silently.
 
 export class Net {
-  constructor({ onFrame, onOpen, onStatus }) {
+  // `url` (optional) returns the WebSocket address to use; by default it is the page's own server.
+  constructor({ onFrame, onOpen, onStatus, url }) {
+    this.urlFor = url;
     this.onFrame = onFrame;
     this.onOpen = onOpen;
     this.onStatus = onStatus;
@@ -19,6 +21,8 @@ export class Net {
   }
 
   get url() {
+    const custom = this.urlFor?.();
+    if (custom) return custom;
     const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
     return `${proto}//${location.host}/ws`;
   }
@@ -56,6 +60,25 @@ export class Net {
       this.#retry();
     };
     ws.onerror = () => ws.close();
+  }
+
+  // Drops the current connection and connects again (for example after changing server).
+  restart() {
+    clearTimeout(this.timer);
+    clearTimeout(this.watchdog);
+    this.timer = null;
+    this.attempt = 0;
+    const old = this.ws;
+    this.ws = null;
+    if (old) {
+      old.onopen = old.onmessage = old.onclose = old.onerror = null;
+      try {
+        old.close();
+      } catch {
+        /* already closed */
+      }
+    }
+    this.connect();
   }
 
   send(obj) {

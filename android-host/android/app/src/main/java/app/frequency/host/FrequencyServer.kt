@@ -92,7 +92,7 @@ class FrequencyServer(private val context: Context, private val chat: Engine, va
 
   // ---- HTTP -----------------------------------------------------------------
 
-  private class Request(val method: String, val path: String, val headers: Map<String, String>)
+  private class Request(val method: String, val path: String, val query: String, val headers: Map<String, String>)
 
   private fun handle(socket: Socket) {
     socket.tcpNoDelay = true
@@ -132,8 +132,8 @@ class FrequencyServer(private val context: Context, private val chat: Engine, va
       if (colon > 0) headers[line.substring(0, colon).trim().lowercase()] = line.substring(colon + 1).trim()
     }
     val target = parts[1]
-    val path = target.substringBefore('?').substringBefore('#')
-    return Request(parts[0].uppercase(), path, headers)
+    val noFragment = target.substringBefore('#')
+    return Request(parts[0].uppercase(), noFragment.substringBefore('?'), noFragment.substringAfter('?', ""), headers)
   }
 
   private fun readLine(input: InputStream): String? {
@@ -153,16 +153,29 @@ class FrequencyServer(private val context: Context, private val chat: Engine, va
       "/healthz" -> respond(out, 200, "application/json; charset=utf-8", chat.stats().toByteArray(), keepAlive, head)
       "/api/info" -> {
         val url = Network.url(port)
-        val body = JSONObject().put("url", url ?: JSONObject.NULL).put("urls", JSONArray(listOfNotNull(url)))
+        val body = JSONObject().put("url", url ?: JSONObject.NULL).put("urls", JSONArray(listOfNotNull(url))).put("public", false)
         respond(out, 200, "application/json; charset=utf-8", body.toString().toByteArray(), keepAlive, head)
       }
       "/qr.svg" -> {
-        val url = Network.url(port)
-        if (url == null) respond(out, 404, "text/plain", "No network".toByteArray(), keepAlive, head)
-        else respond(out, 200, "image/svg+xml; charset=utf-8", qrSvg(url).toByteArray(), keepAlive, head)
+        // ?u=<web link> draws a QR for that link (used to share the online server); only plain http(s) links.
+        val custom = queryParam(request.query, "u")
+        val text = if (custom != null) custom.takeIf { WEB_LINK.matches(it) } else Network.url(port)
+        when {
+          custom != null && text == null -> respond(out, 400, "text/plain", "Bad link".toByteArray(), keepAlive, head)
+          text == null -> respond(out, 404, "text/plain", "No network".toByteArray(), keepAlive, head)
+          else -> respond(out, 200, "image/svg+xml; charset=utf-8", qrSvg(text).toByteArray(), keepAlive, head)
+        }
       }
       else -> serveAsset(out, request.path, keepAlive, head)
     }
+  }
+
+  private fun queryParam(query: String, name: String): String? {
+    for (pair in query.split('&')) {
+      val key = pair.substringBefore('=')
+      if (key == name) return runCatching { java.net.URLDecoder.decode(pair.substringAfter('=', ""), "UTF-8") }.getOrNull()
+    }
+    return null
   }
 
   private fun serveAsset(out: OutputStream, rawPath: String, keepAlive: Boolean, head: Boolean) {
@@ -243,6 +256,7 @@ class FrequencyServer(private val context: Context, private val chat: Engine, va
   }
 
   private companion object {
+    val WEB_LINK = Regex("^https?://[^\\s<>\"']{1,300}$")
     const val WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
     const val MAX_CONNECTIONS = 400
     const val MAX_HEADER_BYTES = 16 * 1024

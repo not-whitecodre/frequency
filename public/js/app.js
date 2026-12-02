@@ -36,14 +36,23 @@ function loadJSON(key, fallback) {
   }
 }
 
+// The Android app can talk to its own Wi-Fi host ('local') or to an internet server ('online').
+// Each has its own device identity and its own list of waiting requests, so one server
+// can never act as you on the other. In a normal browser there is only ever one server.
+const keyFor = (k, mode) => (mode === 'online' ? `${k}.online` : k);
+const initialMode = store.get('mode') === 'online' ? 'online' : 'local';
+
 const S = {
-  clientId: store.get('clientId') || newId(),
+  mode: initialMode,
+  onlineUrl: store.get('onlineUrl') || '',
+  public: false, // true when this page is served by an internet (public-mode) server
+  clientId: store.get(keyFor('clientId', initialMode)) || newId(),
   name: store.get('name') || '',
   me: null,
   conn: 'connecting', // connecting | online | offline
   listing: [],
   spaces: new Map(), // code -> { info, you, members, history, pinned, pending }
-  waiting: new Map(loadJSON('waiting', [])), // code -> space name (awaiting approval)
+  waiting: new Map(loadJSON(keyFor('waiting', initialMode), [])), // code -> space name (awaiting approval)
   unread: new Map(),
   outbox: new Map(), // id -> { id, space, text, at, state: sending|waiting|failed, reason }
   lastPost: new Map(), // code -> local ms of my last post (for slow mode)
@@ -53,13 +62,38 @@ const S = {
   saving: null,
   info: null,
 };
-store.set('clientId', S.clientId);
+store.set(keyFor('clientId', S.mode), S.clientId);
 
 // Inside the Android host app, the page can reach native controls through Capacitor.
 // In a normal browser this is simply null and none of the hosting UI appears.
 const hostBridge = () => globalThis.Capacitor?.Plugins?.Host ?? null;
 
-const saveWaiting = () => store.set('waiting', JSON.stringify([...S.waiting]));
+const saveWaiting = () => store.set(keyFor('waiting', S.mode), JSON.stringify([...S.waiting]));
+
+// Online (internet) wording and behaviour apply on a public server's own page, and in the app's Online mode.
+const isOnline = () => S.public || (hostBridge() !== null && S.mode === 'online');
+// The web address people use to reach the online server.
+const onlineBase = () => (hostBridge() ? S.onlineUrl : location.origin);
+
+// 'chat.example.com' or 'https://chat.example.com/x' -> 'https://chat.example.com' (or '' if unusable).
+function normalizeServerUrl(input) {
+  let text = String(input ?? '').trim();
+  if (!text) return '';
+  if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(text)) text = `https://${text}`;
+  try {
+    const url = new URL(text);
+    return url.protocol === 'https:' || url.protocol === 'http:' ? url.origin : '';
+  } catch {
+    return '';
+  }
+}
+
+// Where the chat connection goes: the online server in Online mode, otherwise this page's own server.
+function serverWsUrl() {
+  if (S.mode !== 'online' || !S.onlineUrl || !hostBridge()) return null;
+  const url = new URL(S.onlineUrl);
+  return `${url.protocol === 'https:' ? 'wss:' : 'ws:'}//${url.host}/ws`;
+}
 
 const ERR = {
   bad_pin: "That PIN isn't right.",
@@ -101,6 +135,7 @@ function fmtDuration(ms) {
 // ============================================================================
 
 const net = new Net({
+  url: serverWsUrl,
   onOpen: () => net.send({ t: 'hello', clientId: S.clientId, name: S.name }),
   onStatus: (status) => {
     S.conn = status;
@@ -467,7 +502,7 @@ function renderConn() {
   bar.className = `conn ${S.conn}`;
   bar.replaceChildren(
     h('span', { class: 'spin', 'aria-hidden': 'true' }),
-    S.conn === 'connecting' ? 'Connecting to the host…' : "Can't reach the host. Retrying…",
+    S.conn === 'connecting' ? (isOnline() ? 'Connecting to the server…' : 'Connecting to the host…') : (isOnline() ? "Can't reach the server. Retrying…" : "Can't reach the host. Retrying…"),
     h('a', { href: '#/help' }, 'Help'),
   );
 }
@@ -586,6 +621,7 @@ function seg(label, options, value, onChange) {
     }, text));
   }
   paint(value);
+  el.set = paint;
   return el;
 }
 
@@ -613,6 +649,83 @@ function joinTag(s) {
 // ============================================================================
 // Sheets
 // ============================================================================
+
+// Forget everything about the server we were on and connect afresh (used when switching
+// between Local and Online, or after changing the online address).
+function resetServerState(mode) {
+  S.mode = mode;
+  store.set('mode', mode);
+  S.clientId = store.get(keyFor('clientId', mode)) || newId();
+  store.set(keyFor('clientId', mode), S.clientId);
+  S.waiting = new Map(loadJSON(keyFor('waiting', mode), []));
+  S.me = null;
+  S.listing = [];
+  S.spaces.clear();
+  S.unread.clear();
+  S.outbox.clear();
+  S.lastPost.clear();
+  S.seenSent.clear();
+  S.drafts.clear();
+  S.intent = null;
+  S.saving = null;
+  S.info = null;
+  S.conn = 'connecting';
+  closeSheet();
+  net.restart();
+  go('/');
+  schedule();
+}
+
+function switchMode(mode) {
+  if (mode === S.mode) return;
+  if (mode === 'online' && !S.onlineUrl) return openOnlineSheet(() => switchMode('online'));
+  resetServerState(mode);
+  // Online: stop hosting (no notification, no locks). Local: start hosting again.
+  try {
+    hostBridge()?.setHosting({ enabled: mode === 'local' });
+  } catch {
+    /* older host build */
+  }
+  toast(mode === 'online' ? 'Connected to the online server.' : 'Back on your Wi-Fi.');
+}
+
+function openOnlineSheet(onSaved) {
+  sheet('Online server', (close) => {
+    const input = h('input', {
+      class: 'field',
+      id: 'server-url',
+      type: 'url',
+      inputmode: 'url',
+      autocapitalize: 'none',
+      autocomplete: 'off',
+      spellcheck: 'false',
+      placeholder: 'chat.example.com',
+      value: S.onlineUrl,
+      enterkeyhint: 'go',
+    });
+    return h('form', {
+      class: 'sheet-body',
+      onsubmit: (e) => {
+        e.preventDefault();
+        const url = normalizeServerUrl(input.value);
+        if (!url) return toast('Enter a web address, like chat.example.com.', 'bad');
+        const changed = url !== S.onlineUrl;
+        S.onlineUrl = url;
+        store.set('onlineUrl', url);
+        close();
+        if (onSaved) onSaved();
+        else if (changed && S.mode === 'online') resetServerState('online');
+      },
+    },
+    h('h3', { class: 'sheet-title' }, 'Online server'),
+    h('p', { class: 'sheet-text' }, 'The address of the Frequency server on the internet. Whoever runs it can give you this.'),
+    h('label', { class: 'label-sm', for: 'server-url' }, 'Address'),
+    input,
+    h('div', { class: 'sheet-actions' },
+      h('button', { class: 'btn ghost', type: 'button', onclick: close }, 'Cancel'),
+      h('button', { class: 'btn zap', type: 'submit' }, S.mode === 'online' || onSaved ? 'Save and connect' : 'Save')));
+  });
+}
 
 function openProfile() {
   sheet('Your name', (close) => {
@@ -719,17 +832,24 @@ async function openInvite(sp, { hosting = false } = {}) {
   } catch {
     S.hostPeople = 0;
   }
-  const url = S.info?.url ?? null;
-  const base = url ?? location.origin;
+  const online = isOnline();
+  const localUrl = S.info?.url ?? null;
+  // Online: the link is the internet server's address. Local: this phone's Wi-Fi address.
+  const base = online ? onlineBase() : (localUrl ?? location.origin);
+  const url = online ? base : localUrl;
+  const link = sp && url ? `${base}/#/s/${sp.info.code}` : url;
+  const qrSrc = online ? `/qr.svg?u=${encodeURIComponent(link)}` : `/qr.svg?v=${Date.now()}`;
   sheet(hosting ? 'Hosting' : 'Invite people', (close) =>
     h('div', { class: 'sheet-body invite' },
       h('h3', { class: 'sheet-title' }, hosting ? 'You’re hosting' : 'Invite people'),
-      h('p', { class: 'sheet-text' }, url
-        ? (hosting ? 'Everyone on the same Wi-Fi can join your chat. They scan this or open the link.' : 'They need to be on the same Wi-Fi as you. Then they scan this or open the link.')
-        : 'No Wi-Fi found. Connect this phone to a Wi-Fi network (or turn on its hotspot), then open this again.'),
-      url && h('img', { class: 'qr', src: `/qr.svg?v=${Date.now()}`, alt: `QR code for ${url}`, width: 216, height: 216 }),
-      url && h('div', { class: 'url' }, url),
-      hosting && h('div', { class: 'host-stats' }, h('span', { class: 'dot online' }), `${S.hostPeople === 0 ? 'No one else' : plural(S.hostPeople, 'other person', 'other people')} connected`),
+      h('p', { class: 'sheet-text' }, online
+        ? (url ? 'Share this link. Anyone with it can open Frequency in their browser, with nothing to install.' : 'Set the online server address first, then open this again.')
+        : url
+          ? (hosting ? 'Everyone on the same Wi-Fi can join your chat. They scan this or open the link.' : 'They need to be on the same Wi-Fi as you. Then they scan this or open the link.')
+          : 'No Wi-Fi found. Connect this phone to a Wi-Fi network (or turn on its hotspot), then open this again.'),
+      url && h('img', { class: 'qr', src: qrSrc, alt: `QR code for ${link}`, width: 216, height: 216 }),
+      url && h('div', { class: 'url' }, link),
+      hosting && !online && h('div', { class: 'host-stats' }, h('span', { class: 'dot online' }), `${S.hostPeople === 0 ? 'No one else' : plural(S.hostPeople, 'other person', 'other people')} connected`),
       sp && h('div', { class: 'invite-code' },
         h('span', {}, 'Space code'),
         h('b', {}, sp.info.code),
@@ -739,10 +859,10 @@ async function openInvite(sp, { hosting = false } = {}) {
         h('button', {
           class: 'btn ghost',
           type: 'button',
-          onclick: async () => toast((await copyText(sp ? `${base}/#/s/${sp.info.code}` : base)) ? 'Link copied.' : "Couldn't copy on this device."),
+          onclick: async () => toast((await copyText(link ?? base)) ? 'Link copied.' : "Couldn't copy on this device."),
         }, icon('copy'), 'Copy link'),
         h('button', { class: 'btn zap', type: 'button', onclick: close }, 'Done')),
-      hosting && h('button', {
+      hosting && !online && h('button', {
         class: 'link stop-link',
         type: 'button',
         onclick: () => confirmSheet({
@@ -882,6 +1002,14 @@ function homeView() {
   const rail = h('div', { class: 'rail' });
   const list = h('div', { class: 'cards' });
   const listLabel = h('span');
+  const heading = h('h1');
+  const openLabel = h('span');
+  const modeSeg = seg('Where to chat', [['local', 'On this Wi-Fi'], ['online', 'Online']], S.mode, (v) => {
+    switchMode(v);
+    modeSeg.set(S.mode); // a refused switch (no address yet) snaps back
+  });
+  const serverLine = h('button', { class: 'link server-link', type: 'button', onclick: () => openOnlineSheet() });
+  const modeRow = h('div', { class: 'mode-row', hidden: true }, modeSeg, serverLine);
   let railKey = '';
   let listKey = '';
   let listCodes = [];
@@ -895,7 +1023,8 @@ function homeView() {
 
   const el = h('main', { class: 'screen home' },
     h('div', { class: 'top' }, status, meBtn),
-    h('div', { class: 'hello' }, h('h1', {}, 'What’s on', h('br'), 'nearby'), sub),
+    h('div', { class: 'hello' }, heading, sub),
+    modeRow,
     h('div', { class: 'label' }, h('span', {}, 'Your spaces')),
     rail,
     h('form', {
@@ -914,7 +1043,7 @@ function homeView() {
     h('label', { class: 't', for: 'code' }, h('b', {}, 'Got a code?'), 'Join a private space'),
     codeInput,
     h('button', { class: 'btn zap sm', type: 'submit' }, 'Join')),
-    h('div', { class: 'label' }, h('span', {}, 'Open nearby'), listLabel),
+    h('div', { class: 'label' }, openLabel, listLabel),
     list,
     h('footer', { class: 'home-foot' },
       h('button', { class: 'link', type: 'button', onclick: () => openInvite() }, icon('qr'), 'Invite people'),
@@ -923,16 +1052,30 @@ function homeView() {
     h('button', { class: 'btn zap fab', type: 'button', onclick: openCreate }, icon('plus'), 'New space'));
 
   function update() {
-    if (hostBridge()) {
-      const n = Math.max(0, S.listing.reduce((sum, sp) => sum + sp.online, 0));
+    const online = isOnline();
+    heading.replaceChildren('What’s on', h('br'), online ? 'right now' : 'nearby');
+    openLabel.textContent = online ? 'Open spaces' : 'Open nearby';
+    modeRow.hidden = !hostBridge();
+    modeSeg.set(S.mode);
+    serverLine.hidden = S.mode !== 'online';
+    serverLine.textContent = S.onlineUrl ? `${S.onlineUrl.replace(/^https?:\/\//, '')} · change` : 'Set the server address';
+
+    if (hostBridge() && S.mode === 'local') {
       status.replaceChildren(h('button', {
         class: 'pill host-pill',
         type: 'button',
         onclick: () => openInvite(null, { hosting: true }),
         'aria-label': 'You are hosting. Show the QR code to invite people',
       }, h('span', { class: `dot ${S.conn}` }), S.conn === 'online' ? 'Hosting' : 'Starting…', icon('qr')));
+    } else if (hostBridge()) {
+      status.replaceChildren(h('button', {
+        class: 'pill host-pill',
+        type: 'button',
+        onclick: () => openInvite(null),
+        'aria-label': 'Connected to the online server. Show the invite link',
+      }, h('span', { class: `dot ${S.conn}` }), S.conn === 'online' ? 'Online' : 'Connecting…', icon('qr')));
     } else {
-      status.replaceChildren(h('span', { class: 'pill' }, h('span', { class: `dot ${S.conn}` }), S.conn === 'online' ? 'On local network' : 'Connecting…'));
+      status.replaceChildren(h('span', { class: 'pill' }, h('span', { class: `dot ${S.conn}` }), S.conn === 'online' ? (online ? 'Online' : 'On local network') : 'Connecting…'));
     }
     meBtn.replaceChildren(S.name ? [...S.name][0].toUpperCase() : '?');
     meBtn.setAttribute('aria-label', `Your name: ${S.name}. Change it`);
@@ -1531,7 +1674,22 @@ function rulesView(r) {
 }
 
 function helpView() {
-  const tip = (title, text) => h('li', {}, h('b', {}, title), h('p', {}, text));
+  // Each tip is a collapsed row; tapping it opens the detail. Keeps the page short.
+  const tip = (title, text) => h('li', {}, h('details', {}, h('summary', {}, h('span', { class: 'tip-title' }, title), icon('chev')), h('p', {}, text)));
+  if (isOnline()) {
+    return {
+      el: h('main', { class: 'screen help' },
+        h('header', { class: 'bar' }, h('a', { class: 'round', href: '#/', 'aria-label': 'Back' }, icon('back')), h('h1', {}, 'Can’t connect?')),
+        h('div', { class: 'scroll pad' },
+          h('p', { class: 'lede' }, 'You’re chatting through a Frequency server on the internet, so this comes down to your internet connection or the server’s address.'),
+          h('ol', { class: 'tips' },
+            tip('Check your internet', 'Open any website. If that doesn’t load either, reconnect to Wi-Fi or turn on mobile data.'),
+            tip('Check the server address', 'In the app, tap the address under the Online switch and make sure it matches what whoever runs the server gave you.'),
+            tip('Give it a moment', 'Servers sometimes restart. Frequency keeps retrying by itself, and your spaces are saved on the server.'),
+            tip('No internet at all?', 'Switch to “On this Wi-Fi” and chat locally through a phone running Frequency.')),
+          h('p', { class: 'small' }, 'Your connection: ', h('b', {}, S.conn === 'online' ? 'connected' : S.conn === 'connecting' ? 'connecting' : 'not connected')))),
+    };
+  }
   const el = h('main', { class: 'screen help' },
     h('header', { class: 'bar' }, h('a', { class: 'round', href: '#/', 'aria-label': 'Back' }, icon('back')), h('h1', {}, 'Can’t connect?')),
     h('div', { class: 'scroll pad' },
@@ -1681,6 +1839,17 @@ function setupPullToRefresh() {
 }
 
 setupPullToRefresh();
+
+// A server on the internet says so; the page then uses online wording (no mention of Wi-Fi).
+fetch('/api/info', { cache: 'no-store' })
+  .then((r) => r.json())
+  .then((info) => {
+    if (info?.public) {
+      S.public = true;
+      schedule();
+    }
+  })
+  .catch(() => {});
 
 if (S.name) net.connect();
 render();

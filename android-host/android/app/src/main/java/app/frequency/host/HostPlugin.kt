@@ -30,6 +30,20 @@ class HostPlugin : Plugin() {
     call.resolve(status(if (HostRuntime.running) Network.url(HostRuntime.PORT) else null))
   }
 
+  /**
+   * Local mode hosts for the Wi-Fi (foreground service, notification, wake locks). Online mode
+   * does not: the app is just a client of an internet server. The small local server keeps
+   * running either way, because the app's own screens are served by it.
+   */
+  @PluginMethod
+  fun setHosting(call: PluginCall) {
+    val enabled = call.getBoolean("enabled", true) ?: true
+    HostPrefs.setHosting(context, enabled)
+    if (enabled) androidx.core.content.ContextCompat.startForegroundService(context, android.content.Intent(context, HostService::class.java))
+    else context.stopService(android.content.Intent(context, HostService::class.java))
+    call.resolve()
+  }
+
   /** Stops hosting and closes the app. Everyone connected is disconnected. */
   @PluginMethod
   fun quit(call: PluginCall) {

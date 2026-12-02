@@ -8,7 +8,21 @@ const urls = () => publicUrls(port);
 // Spaces are saved here and reloaded on start. Set DATA_FILE=none for a throwaway server.
 const dataFile = process.env.DATA_FILE === 'none' ? null : path.resolve(process.env.DATA_FILE ?? 'data/state.json');
 
-const { server, persist, restored } = createApp({ urls, stateFile: dataFile });
+// Public (internet) mode. PUBLIC_MODE=1 marks this as an online server; TRUST_PROXY=1 reads client
+// addresses from X-Forwarded-For (set it when behind a TLS proxy, which hosting platforms provide).
+const flag = (v) => v === '1' || v === 'true';
+const publicMode = flag(process.env.PUBLIC_MODE);
+const limits = {};
+if (process.env.MAX_SPACES) limits.maxSpaces = Number(process.env.MAX_SPACES);
+
+const { server, persist, restored } = createApp({
+  urls: publicMode ? () => [] : urls, // a public server is reached by its web address, not a LAN IP
+  stateFile: dataFile,
+  publicMode,
+  trustProxy: flag(process.env.TRUST_PROXY),
+  maxPerIp: Number(process.env.MAX_PER_IP) || 30,
+  hubOptions: { limits },
+});
 
 server.on('error', (err) => {
   if (err.code === 'EADDRINUSE') {
@@ -21,6 +35,11 @@ server.on('error', (err) => {
 
 server.listen(port, '0.0.0.0', () => {
   const list = urls();
+  if (publicMode) {
+    console.log(`\n  Frequency is running in public mode on port ${port}.\n`);
+    if (dataFile) console.log(`  Saving to ${dataFile}${restored ? ` (restored ${restored} space${restored === 1 ? '' : 's'})` : ''}\n`);
+    return;
+  }
   console.log('\n  Frequency is running. No internet needed.\n');
   if (dataFile) console.log(`  Saving to ${dataFile}${restored ? ` (restored ${restored} space${restored === 1 ? '' : 's'})` : ''}\n`);
   if (list.length === 0) {
