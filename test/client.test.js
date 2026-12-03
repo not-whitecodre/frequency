@@ -571,3 +571,13 @@ test('Join lists hosts, joins by tapping or typing, and explains mistakes', asyn
   assert.deepEqual(calls.at(-1), { enabled: true });
   assert.equal(window.localStorage.getItem('fq.hostPinned'), '1');
 });
+
+test('the People screen shows no stray "false" for sections that are skipped', async () => {
+  const w = await world(); // Ada is a plain member: no "waiting to join" list, no moderators
+  w.window.location.hash = `#/s/${w.code}/people`;
+  await wait(600);
+  const people = w.one('.people');
+  assert.ok(people, 'the People screen is showing');
+  assert.match(people.textContent, /Owner/);
+  assert.doesNotMatch(people.textContent, /false|null|undefined/);
+});

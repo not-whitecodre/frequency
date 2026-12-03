@@ -1,6 +1,6 @@
 import {
   h, icon, orb, avatar, hue, clock, dayLabel, plural, newId,
-  toast, sheet, closeSheet, confirmSheet, copyText,
+  toast, sheet, closeSheet, confirmSheet, copyText, fill,
 } from './dom.js';
 import { Net } from './net.js';
 import { DEFAULT_ONLINE_URL } from './config.js';
@@ -618,7 +618,7 @@ function renderConn() {
   }
   bar.hidden = false;
   bar.className = `conn ${S.conn}`;
-  bar.replaceChildren(
+  fill(bar,
     h('span', { class: 'spin', 'aria-hidden': 'true' }),
     S.conn === 'connecting' ? (isOnline() ? 'Connecting to the server…' : 'Connecting to the host…') : (isOnline() ? "Can't reach the server. Retrying…" : "Can't reach the host. Retrying…"),
     h('a', { href: '#/help' }, 'Help'),
@@ -1370,7 +1370,7 @@ function pinnedSheet(sp) {
     const body = h('div', { class: 'sheet-body' });
     const paint = () => {
       const items = list();
-      body.replaceChildren(
+      fill(body,
         h('h3', { class: 'sheet-title' }, `Pinned (${items.length})`),
         items.length ? h('div', { class: 'menu' }, items.map((m) => h('div', { class: 'pin-row' },
           h('button', {
@@ -1689,7 +1689,7 @@ function homeView() {
     if (rk !== railKey) {
       const animate = railKey === 'loading' || railKey === '';
       railKey = rk;
-      rail.replaceChildren(
+      fill(rail,
         ...mine.map((sp, i) => {
           const code = sp.info.code;
           const unread = S.unread.get(code) ?? 0;
@@ -1858,7 +1858,7 @@ function chatView(r) {
   }
 
   function paintHead(sp, online) {
-    head.replaceChildren(
+    fill(head,
       h('a', { class: 'round', href: '#/', 'aria-label': 'Back to spaces' }, icon('back')),
       orb(code, 42, online > 1 ? 'on' : ''),
       h('button', { class: 't', type: 'button', onclick: () => openInvite(sp), 'aria-label': `${sp.info.name}. Invite people` },
@@ -1881,7 +1881,7 @@ function chatView(r) {
 
   function paintBanners(sp, pins) {
     const last = pins.at(-1);
-    banners.replaceChildren(
+    fill(banners,
       ...(isMod(sp) && sp.pending.length
         ? [h('a', { class: 'banner action', href: `#/s/${code}/people` }, icon('ask'), h('span', {}, `${plural(sp.pending.length, 'person', 'people')} waiting to join`), h('b', {}, 'Review'))]
         : []),
@@ -2184,7 +2184,7 @@ function buildBottom(sp, code, mode, onSent = () => {}) {
     ctxKey = key;
     ctxBar.hidden = !key;
     if (!key) return ctxBar.replaceChildren();
-    ctxBar.replaceChildren(
+    fill(ctxBar,
       icon(ed ? 'edit' : 'reply'),
       h('span', { class: 'ctx-text' }, h('b', {}, ed ? 'Editing your message' : `Replying to ${re.name}`), h('span', { class: 'clip' }, ed ? ed.text : re.text || 'Message deleted')),
       h('button', { class: 'round', type: 'button', 'aria-label': ed ? 'Cancel editing' : 'Cancel reply', onpointerdown: (e) => e.preventDefault(), onclick: cancelContext }, icon('x')),
@@ -2310,7 +2310,7 @@ function outsideView(code) {
     const k = JSON.stringify([listed, S.conn]);
     if (k === key) return;
     key = k;
-    body.replaceChildren(
+    fill(body,
       orb(code, 96),
       h('h1', {}, listed ? listed.name : `Space ${code}`),
       h('p', { class: 'lede' }, listed?.description || (S.conn === 'online' ? 'You’re not in this space yet.' : 'Connecting…')),
@@ -2351,7 +2351,7 @@ function peopleView(r) {
     };
     const group = (title, list) => list.length > 0 && h('section', { class: 'group' }, h('h2', { class: 'label' }, h('span', {}, title), h('span', {}, String(list.length))), h('div', { class: 'list' }, sorted(list).map(row)));
 
-    body.replaceChildren(
+    fill(body,
       h('div', { class: 'space-id' }, orb(code, 56), h('div', {}, h('h2', {}, sp.info.name), h('p', {}, `${plural(sp.members.length, 'member')} · ${onlineCount(sp)} here now`))),
       mod && sp.pending.length > 0 && h('section', { class: 'group' },
         h('h2', { class: 'label' }, h('span', {}, 'Waiting to join'), h('span', {}, String(sp.pending.length))),
