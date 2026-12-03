@@ -44,8 +44,10 @@ function loadJSON(key, fallback) {
 // The Android app can talk to its own Wi-Fi host ('local') or to an internet server ('online').
 // Each has its own device identity and its own list of waiting requests, so one server
 // can never act as you on the other. In a normal browser there is only ever one server.
-const keyFor = (k, mode) => (mode === 'online' ? `${k}.online` : k);
-const initialMode = store.get('mode') === 'online' ? 'online' : 'local';
+const keyFor = (k, mode) => (mode === 'online' ? `${k}.online` : mode === 'join' ? `${k}.join` : k);
+// 'local' = this phone hosts, 'join' = it joins another phone's host on the Wi-Fi, 'online' = the internet server.
+const savedMode = store.get('mode');
+const initialMode = savedMode === 'online' ? 'online' : savedMode === 'join' && store.get('joinUrl') ? 'join' : 'local';
 
 const S = {
   mode: initialMode,
@@ -53,6 +55,10 @@ const S = {
   // no default (config.js empty) lets the person type one.
   onlineUrl: DEFAULT_ONLINE_URL || store.get('onlineUrl') || '',
   public: false, // true when this page is served by an internet (public-mode) server
+  joinUrl: store.get('joinUrl') || '', // the Wi-Fi host this phone joined, e.g. http://192.168.0.5:3000
+  joinName: store.get('joinName') || '',
+  autoConnect: store.get('autoConnect') !== '0', // join a host on the Wi-Fi when the app opens
+  nearby: [], // other hosts found on the Wi-Fi while this phone hosts
   infoKnown: false, // true once this server has told us what kind of page it is (/api/info)
   home: false, // true when this site has a home page at / to go back to (a hosted site, not the app or a Wi-Fi host)
   clientId: store.get(keyFor('clientId', initialMode)) || newId(),
@@ -108,7 +114,9 @@ function normalizeServerUrl(input) {
 
 // Where the chat connection goes: the online server in Online mode, otherwise this page's own server.
 function serverWsUrl() {
-  if (S.mode !== 'online' || !S.onlineUrl || !hostBridge()) return null;
+  if (!hostBridge()) return null;
+  if (S.mode === 'join' && S.joinUrl) return `ws://${new URL(S.joinUrl).host}/ws`;
+  if (S.mode !== 'online' || !S.onlineUrl) return null;
   const url = new URL(S.onlineUrl);
   return `${url.protocol === 'https:' ? 'wss:' : 'ws:'}//${url.host}/ws`;
 }
@@ -787,16 +795,180 @@ function resetServerState(mode) {
 }
 
 function switchMode(mode) {
+  // Join with nobody chosen yet, or tapped again while joined: pick a chat.
+  if (mode === 'join' && (S.mode === 'join' || !S.joinUrl)) return joinSheet();
   if (mode === S.mode) return;
   if (mode === 'online' && !S.onlineUrl) return openOnlineSheet(() => switchMode('online'));
   resetServerState(mode);
-  // Online: stop hosting (no notification, no locks). Local: start hosting again.
+  // Online and Join: this phone is only a client (no notification, no locks). Host: start hosting again.
   try {
     hostBridge()?.setHosting({ enabled: mode === 'local' });
   } catch {
     /* older host build */
   }
-  toast(mode === 'online' ? 'Connected to the online server.' : 'Back on your Wi-Fi.');
+  // Choosing Host by hand means "stay a host": opening the app won't pull this phone into someone else's chat.
+  if (mode === 'local') store.set('hostPinned', '1');
+  toast(mode === 'online' ? 'Connected to the online server.' : mode === 'join' ? `Joined ${joinLabel()}.` : 'Hosting on your Wi-Fi.');
+}
+
+const joinLabel = () => S.joinName || S.joinUrl.replace(/^https?:\/\//, '');
+
+// Joins another phone's chat on this Wi-Fi.
+function joinHost(url, name = '') {
+  const origin = new URL(url).origin;
+  S.joinUrl = origin;
+  S.joinName = name;
+  store.set('joinUrl', origin);
+  store.set('joinName', name);
+  store.set('hostPinned', '0');
+  S.nearby = [];
+  resetServerState('join');
+  try {
+    hostBridge()?.setHosting({ enabled: false });
+  } catch {
+    /* older host build */
+  }
+  toast(`Joined ${joinLabel()}.`);
+}
+
+// Other Frequency hosts on this Wi-Fi, best first (most people). null when this app can't search.
+async function findHosts() {
+  const host = hostBridge();
+  if (!host?.discover) return null;
+  try {
+    const found = await host.discover();
+    return (found?.hosts ?? []).filter((x) => x && typeof x.url === 'string');
+  } catch {
+    return [];
+  }
+}
+
+// How busy this phone's own chat is, so two phones that both host settle on one (the busier one, then the lower address).
+async function outranksSelf(other) {
+  try {
+    const mine = await (await fetch('/healthz', { cache: 'no-store' })).json();
+    const info = await (await fetch('/api/info', { cache: 'no-store' })).json();
+    const ip = (info?.url ?? '').replace(/^https?:\/\//, '').split(':')[0];
+    const num = (a) => a.split('.').reduce((n, x) => n * 256 + Number(x), 0);
+    const users = Number(mine?.users ?? 0);
+    if (other.users !== users) return other.users > users;
+    return !ip || num(other.ip) < num(ip);
+  } catch {
+    return true;
+  }
+}
+
+let checkingHosts = false;
+// On opening the app (and a little after): look for a host on the Wi-Fi and join it, so people on the same
+// Wi-Fi end up in one chat without typing anything. Only the first look joins on its own; later ones just
+// offer, so two phones that start together can't join each other.
+async function autoConnect(first = false) {
+  if (checkingHosts || !hostBridge()?.discover || S.mode === 'online') return;
+  if (S.mode === 'join' ? !S.autoConnect : false) return;
+  checkingHosts = true;
+  try {
+    const found = await findHosts();
+    if (!found || S.mode === 'online') return;
+    if (S.mode === 'join') {
+      // Rejoin the same host; only move if it's gone and another one is there.
+      if (!found.length || found.some((x) => x.url === S.joinUrl)) return;
+      if (S.autoConnect) joinHost(found[0].url, found[0].name ?? '');
+      return;
+    }
+    if (!found.length) {
+      S.nearby = [];
+    } else if (first && S.autoConnect && store.get('hostPinned') !== '1' && await outranksSelf(found[0])) {
+      return joinHost(found[0].url, found[0].name ?? '');
+    } else {
+      S.nearby = found;
+    }
+    schedule();
+  } finally {
+    checkingHosts = false;
+  }
+}
+
+// The sheet for joining a chat: hosts found on this Wi-Fi, the camera, an address, and the auto-connect switch.
+function joinSheet() {
+  sheet('Join a chat on this Wi-Fi', (close) => {
+    const status = h('p', { class: 'sheet-text', role: 'status' });
+    const list = h('div', { class: 'host-list' });
+    const search = h('button', { class: 'btn ghost', type: 'button', onclick: () => look() }, 'Search again');
+    const note = h('p', { class: 'field-note', id: 'join-note', role: 'status' });
+    const input = h('input', {
+      class: 'field', id: 'join-host', inputmode: 'url', autocapitalize: 'none', autocomplete: 'off', spellcheck: 'false',
+      placeholder: '192.168.0.12:3000', enterkeyhint: 'go', 'aria-describedby': 'join-note',
+    });
+    const fail = (text) => {
+      note.className = 'field-note bad';
+      note.textContent = text;
+      input.setAttribute('aria-invalid', 'true');
+    };
+    input.addEventListener('input', () => {
+      input.removeAttribute('aria-invalid');
+      note.className = 'field-note';
+      note.textContent = '';
+    });
+    const joinTo = (text) => {
+      if (/^https:/i.test(String(text).trim())) return fail('That’s an online link. Open it in a browser, or switch this app to Online.');
+      const found = parseHostAddress(text);
+      if (found.error) return fail(found.error);
+      close();
+      joinHost(found.url);
+    };
+    async function look() {
+      search.disabled = true;
+      list.replaceChildren();
+      status.textContent = 'Looking for chats on this Wi-Fi…';
+      const found = await findHosts();
+      search.disabled = false;
+      if (found === null) {
+        status.textContent = 'This app can’t search for chats. Scan a QR code or type the address below.';
+        return;
+      }
+      status.textContent = found.length
+        ? `Found ${plural(found.length, 'chat')} on this Wi-Fi. Tap one to join.`
+        : 'No chats found. Ask the host to open Frequency on their phone, then search again.';
+      list.replaceChildren(...found.map((x) => h('button', {
+        class: 'host-row',
+        type: 'button',
+        onclick: () => {
+          close();
+          joinHost(x.url, x.name ?? '');
+        },
+      }, h('b', {}, x.name || x.url.replace(/^https?:\/\//, '')),
+      h('small', {}, `${x.url.replace(/^https?:\/\//, '')} · ${plural(x.users ?? 0, 'person', 'people')}`))));
+    }
+    const scan = async () => {
+      try {
+        const got = await hostBridge().scanQr();
+        if (got?.text) joinTo(got.text);
+      } catch {
+        fail('Couldn’t open the camera. Check that Frequency is allowed to use it.');
+      }
+    };
+    look();
+    return h('form', {
+      class: 'sheet-body',
+      novalidate: true,
+      onsubmit: (e) => {
+        e.preventDefault();
+        joinTo(input.value);
+      },
+    },
+    h('h3', { class: 'sheet-title' }, 'Join a chat on this Wi-Fi'),
+    status,
+    list,
+    h('div', { class: 'sheet-actions' }, search, h('button', { class: 'btn ghost', type: 'button', onclick: scan }, icon('qr'), 'Scan QR code')),
+    h('label', { class: 'label-sm', for: 'join-host' }, 'Or type the host’s address'),
+    h('div', { class: 'join-row' }, input, h('button', { class: 'btn zap', type: 'submit' }, 'Join')),
+    note,
+    toggleRow('Connect automatically', 'When you open the app, join a chat on the Wi-Fi if there is one.', S.autoConnect, (on) => {
+      S.autoConnect = on;
+      store.set('autoConnect', on ? '1' : '0');
+    }),
+    h('button', { class: 'btn ghost', type: 'button', onclick: close }, 'Close'));
+  });
 }
 
 // While this phone hosts, Android may stop the app to save battery and drop everyone. Ask once,
@@ -1051,25 +1223,27 @@ function pinSheet(code, name, retry = false) {
 
 async function openInvite(sp, { hosting = false } = {}) {
   // The address can change (new Wi-Fi), so ask every time.
+  const joined = Boolean(hostBridge()) && S.mode === 'join';
   try {
-    S.info = await (await fetch('/api/info', { cache: 'no-store' })).json();
+    S.info = joined ? null : await (await fetch('/api/info', { cache: 'no-store' })).json();
   } catch {
     S.info = null;
   }
   try {
+    if (joined) throw new Error('not hosting');
     const health = await (await fetch('/healthz', { cache: 'no-store' })).json();
     S.hostPeople = Math.max(0, (health.users ?? 1) - 1); // everyone except this phone's own chat
   } catch {
     S.hostPeople = 0;
   }
   const online = isOnline();
-  const localUrl = S.info?.url ?? null;
+  const localUrl = joined ? S.joinUrl : (S.info?.url ?? null);
   // Online: the link is the internet server's address. Local: this phone's Wi-Fi address.
   const base = online ? onlineBase() : (localUrl ?? location.origin);
   // An online server's home page is a landing page; the chat itself lives at /app/.
   const url = online ? `${base}/app/` : localUrl;
   const link = sp && url ? `${online ? `${base}/app/` : `${base}/`}#/s/${sp.info.code}` : url;
-  const qrSrc = online ? `/qr.svg?u=${encodeURIComponent(link)}` : `/qr.svg?v=${Date.now()}`;
+  const qrSrc = online || joined ? `/qr.svg?u=${encodeURIComponent(link)}` : `/qr.svg?v=${Date.now()}`;
   sheet(hosting ? 'Hosting' : 'Invite people', (close) =>
     h('div', { class: 'sheet-body invite' },
       h('h3', { class: 'sheet-title' }, hosting ? 'You’re hosting' : 'Invite people'),
@@ -1369,7 +1543,7 @@ function homeView() {
   const listLabel = h('span');
   const heading = h('h1');
   const openLabel = h('span');
-  const modeSeg = seg('Where to chat', [['local', 'On this Wi-Fi'], ['online', 'Online']], S.mode, (v) => {
+  const modeSeg = seg('Where to chat', [['local', 'Host'], ['join', 'Join'], ['online', 'Online']], S.mode, (v) => {
     switchMode(v);
     modeSeg.set(S.mode); // a refused switch (no address yet) snaps back
   });
@@ -1383,7 +1557,9 @@ function homeView() {
       if (v === 'online') goOnline();
     } else if (v === 'local') wifiGuideSheet();
   });
-  const modeRow = h('div', { class: 'mode-row', hidden: true }, modeSeg, webSeg, serverLine);
+  const joinLine = h('button', { class: 'link server-link', type: 'button', onclick: () => joinSheet() });
+  const notice = h('div', { class: 'notice', hidden: true });
+  const modeRow = h('div', { class: 'mode-row', hidden: true }, modeSeg, webSeg, serverLine, joinLine, notice);
   let railKey = '';
   let listKey = '';
   let listCodes = [];
@@ -1441,6 +1617,30 @@ function homeView() {
     serverLine.hidden = !hostBridge() || S.mode !== 'online' || Boolean(DEFAULT_ONLINE_URL);
     serverLine.textContent = S.onlineUrl ? `${S.onlineUrl.replace(/^https?:\/\//, '')} · change` : 'Set the server address';
 
+    joinLine.hidden = !hostBridge() || S.mode !== 'join';
+    joinLine.textContent = S.joinUrl ? `${joinLabel()} · change` : '';
+    // What the person might want to do next: the host is gone, or another chat is on this Wi-Fi.
+    const near = S.nearby.filter((x) => x.url !== S.joinUrl);
+    const noticeKey = !hostBridge() ? '' : S.mode === 'join' && S.conn === 'offline' ? `gone|${S.joinUrl}` : S.mode === 'local' && near.length ? `near|${near[0].url}` : '';
+    if (notice.dataset.key !== noticeKey) {
+      notice.dataset.key = noticeKey;
+      notice.hidden = !noticeKey;
+      if (noticeKey.startsWith('gone')) {
+        notice.replaceChildren(
+          h('p', {}, `Can’t reach ${joinLabel()} right now.`),
+          h('div', { class: 'notice-actions' },
+            h('button', { class: 'btn ghost', type: 'button', onclick: () => joinSheet() }, 'Find a chat'),
+            h('button', { class: 'btn zap', type: 'button', onclick: () => switchMode('local') }, 'Host my own')));
+      } else if (noticeKey.startsWith('near')) {
+        const first = near[0];
+        notice.replaceChildren(
+          h('p', {}, `${first.name || first.url.replace(/^https?:\/\//, '')} is hosting a chat on this Wi-Fi.`),
+          h('div', { class: 'notice-actions' }, h('button', { class: 'btn zap', type: 'button', onclick: () => joinHost(first.url, first.name ?? '') }, 'Join it')));
+      } else {
+        notice.replaceChildren();
+      }
+    }
+
     if (hostBridge() && S.mode === 'local') {
       status.replaceChildren(h('button', {
         class: 'pill host-pill',
@@ -1448,6 +1648,13 @@ function homeView() {
         onclick: () => openInvite(null, { hosting: true }),
         'aria-label': 'You are hosting. Show the QR code to invite people',
       }, h('span', { class: `dot ${S.conn}` }), S.conn === 'online' ? 'Hosting' : 'Starting…', icon('qr')));
+    } else if (hostBridge() && S.mode === 'join') {
+      status.replaceChildren(h('button', {
+        class: 'pill host-pill',
+        type: 'button',
+        onclick: () => openInvite(null),
+        'aria-label': `Joined ${joinLabel()}. Show the invite link`,
+      }, h('span', { class: `dot ${S.conn}` }), S.conn === 'online' ? 'Joined' : 'Connecting…', icon('qr')));
     } else if (hostBridge()) {
       status.replaceChildren(h('button', {
         class: 'pill host-pill',
@@ -2479,3 +2686,10 @@ fetch('/api/info', { cache: 'no-store' })
 
 if (S.name) net.connect();
 render();
+
+// Look for a host on the Wi-Fi now, and again a little later (a host may only just have started).
+if (hostBridge()?.discover) {
+  autoConnect(true);
+  setTimeout(() => autoConnect(false), 8000);
+  setTimeout(() => autoConnect(false), 30000);
+}

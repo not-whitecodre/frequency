@@ -520,3 +520,54 @@ test('the Wi-Fi address is checked, and mistakes are explained', async () => {
   doc.getElementById('wifi-host').dispatchEvent(new hosted.window.Event('input'));
   assert.equal(doc.getElementById('wifi-note').textContent, '', 'and goes away when you type');
 });
+
+// ---- Joining another phone's chat (Android app) -----------------------------------
+
+const other = (extra = {}) => ({ ip: '10.0.0.9', port: 3000, url: 'http://10.0.0.9:3000', name: 'Redmi 14C', users: 3, spaces: 2, ...extra });
+
+test('the app joins a host it finds on the Wi-Fi by itself, and stops hosting', async () => {
+  const { errors, sockets, calls, window } = await boot({ name: 'Ada', bridge: true, host: { discover: async () => ({ hosts: [other()] }) } });
+  assert.deepEqual(errors.map(String), []);
+  assert.equal(sockets.at(-1).url, 'ws://10.0.0.9:3000/ws', 'it connects to that host');
+  assert.deepEqual(calls.at(-1), { enabled: false }, 'and this phone stops hosting');
+  assert.equal(window.localStorage.getItem('fq.mode'), 'join');
+  assert.match(window.document.querySelector('.mode-row').textContent, /Redmi 14C/);
+});
+
+test('a phone that chose to host, or that nobody outranks, offers instead of joining', async () => {
+  const pinned = await boot({ name: 'Ada', bridge: true, saved: { hostPinned: '1' }, host: { discover: async () => ({ hosts: [other()] }) } });
+  assert.equal(pinned.window.localStorage.getItem('fq.mode'), null, 'still hosting');
+  assert.match(pinned.window.document.querySelector('.notice').textContent, /Redmi 14C is hosting/);
+  // Two phones with equally busy chats: only the one with the higher address gives way, so they never swap.
+  const tie = await boot({ name: 'Ada', bridge: true, info: { users: 3, url: 'http://10.0.0.5:3000' }, host: { discover: async () => ({ hosts: [other()] }) } });
+  assert.equal(tie.window.localStorage.getItem('fq.mode'), null, 'the lower address keeps hosting');
+  assert.equal((await boot({ name: 'Ada', bridge: true, info: { users: 3, url: 'http://10.0.0.20:3000' }, host: { discover: async () => ({ hosts: [other()] }) } })).window.localStorage.getItem('fq.mode'), 'join', 'the higher one joins');
+});
+
+test('turning auto-connect off keeps the phone hosting', async () => {
+  const { window } = await boot({ name: 'Ada', bridge: true, saved: { autoConnect: '0' }, host: { discover: async () => ({ hosts: [other()] }) } });
+  assert.equal(window.localStorage.getItem('fq.mode'), null);
+});
+
+test('Join lists hosts, joins by tapping or typing, and explains mistakes', async () => {
+  const { window, sockets, calls } = await boot({ name: 'Ada', bridge: true, saved: { autoConnect: '0' }, host: { discover: async () => ({ hosts: [other()] }) } });
+  const doc = window.document;
+  const join = [...doc.querySelector('.mode-row .seg').querySelectorAll('button')].find((b) => b.textContent === 'Join');
+  join.click();
+  await new Promise((r) => realSetTimeout(r, 500));
+  assert.match(doc.querySelector('.host-list').textContent, /Redmi 14C/);
+  doc.getElementById('join-host').value = '10.219.85.189.3000';
+  doc.querySelector('[aria-label="Join a chat on this Wi-Fi"] form').dispatchEvent(new window.Event('submit', { cancelable: true }));
+  assert.match(doc.getElementById('join-note').textContent, /Use a colon/);
+  doc.getElementById('join-host').value = 'https://chat.example.com';
+  doc.querySelector('[aria-label="Join a chat on this Wi-Fi"] form').dispatchEvent(new window.Event('submit', { cancelable: true }));
+  assert.match(doc.getElementById('join-note').textContent, /online link/);
+  doc.querySelector('.host-row').click();
+  await new Promise((r) => realSetTimeout(r, 100));
+  assert.equal(sockets.at(-1).url, 'ws://10.0.0.9:3000/ws');
+  assert.deepEqual(calls.at(-1), { enabled: false });
+  // Back to hosting by hand, and the host being gone is explained.
+  [...doc.querySelector('.mode-row .seg').querySelectorAll('button')].find((b) => b.textContent === 'Host').click();
+  assert.deepEqual(calls.at(-1), { enabled: true });
+  assert.equal(window.localStorage.getItem('fq.hostPinned'), '1');
+});

@@ -1,10 +1,15 @@
 package app.frequency.host
 
+import androidx.activity.result.ActivityResult
+import com.getcapacitor.JSArray
 import com.getcapacitor.JSObject
 import com.getcapacitor.Plugin
 import com.getcapacitor.PluginCall
 import com.getcapacitor.PluginMethod
+import com.getcapacitor.annotation.ActivityCallback
 import com.getcapacitor.annotation.CapacitorPlugin
+import com.journeyapps.barcodescanner.ScanContract
+import com.journeyapps.barcodescanner.ScanOptions
 
 /** Bridge between the host screen (web) and the server running on the phone. */
 @CapacitorPlugin(name = "Host")
@@ -43,6 +48,41 @@ class HostPlugin : Plugin() {
     if (enabled) androidx.core.content.ContextCompat.startForegroundService(context, android.content.Intent(context, HostService::class.java))
     else context.stopService(android.content.Intent(context, HostService::class.java))
     call.resolve()
+  }
+
+  /** Looks for other Frequency hosts on the Wi-Fi this phone is on. Takes a second or two. */
+  @PluginMethod
+  fun discover(call: PluginCall) {
+    val hosts = JSArray()
+    for (h in Discovery.scan(HostRuntime.PORT)) {
+      hosts.put(JSObject().apply {
+        put("ip", h.ip)
+        put("port", h.port)
+        put("url", "http://${h.ip}:${h.port}")
+        put("name", h.name)
+        put("users", h.users)
+        put("spaces", h.spaces)
+      })
+    }
+    call.resolve(JSObject().put("hosts", hosts))
+  }
+
+  /** Opens the camera to scan a host's QR code and returns the text it holds ("" if cancelled). */
+  @PluginMethod
+  fun scanQr(call: PluginCall) {
+    val options = ScanOptions()
+      .setDesiredBarcodeFormats(ScanOptions.QR_CODE)
+      .setPrompt("Point the camera at the host’s QR code")
+      .setBeepEnabled(false)
+      .setOrientationLocked(false)
+    startActivityForResult(call, ScanContract().createIntent(context, options), "scanResult")
+  }
+
+  @ActivityCallback
+  fun scanResult(call: PluginCall?, result: ActivityResult) {
+    call ?: return
+    val text = ScanContract().parseResult(result.resultCode, result.data).contents
+    call.resolve(JSObject().put("text", text ?: ""))
   }
 
   /**
