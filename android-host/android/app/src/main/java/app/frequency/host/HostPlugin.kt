@@ -72,9 +72,9 @@ class HostPlugin : Plugin() {
   fun scanQr(call: PluginCall) {
     val options = ScanOptions()
       .setDesiredBarcodeFormats(ScanOptions.QR_CODE)
-      .setPrompt("Point the camera at the host’s QR code")
-      .setBeepEnabled(false)
-      .setOrientationLocked(false)
+            .setBeepEnabled(false)
+      .setCaptureActivity(ScanActivity::class.java)
+      .setOrientationLocked(true)
     startActivityForResult(call, ScanContract().createIntent(context, options), "scanResult")
   }
 
