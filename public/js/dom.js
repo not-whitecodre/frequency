@@ -21,6 +21,12 @@ export function h(tag, props, ...kids) {
   return el;
 }
 
+// Replaces an element's children like replaceChildren, but skips false and null the way h() does, so
+// `condition && h(...)` doesn't print the word "false" on screen.
+export function fill(el, ...kids) {
+  el.replaceChildren(...kids.flat(Infinity).filter((k) => k != null && k !== false));
+}
+
 function add(el, kids) {
   for (const kid of kids.flat(Infinity)) {
     if (kid == null || kid === false) continue;

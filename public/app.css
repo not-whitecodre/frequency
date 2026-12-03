@@ -29,8 +29,8 @@
   --text: #f4f1fa;
   --text-2: #c2bad3;
   --text-3: #958da9;
-  --zap: #d7ff4a;
-  --zap-ink: #12140a;
+  --zap: #8fd9b6;
+  --zap-ink: #0b1a12;
   --live: #3ddc97;
   --warn: #ffb547;
   --danger: #ff6b6b;
@@ -57,8 +57,8 @@
     --text: #15121d;
     --text-2: #474156;
     --text-3: #696279;
-    --zap: #c8f31d;
-    --zap-ink: #12140a;
+    --zap: #84d3ac;
+    --zap-ink: #0b1a12;
     --live: #0f9e64;
     --warn: #a86400;
     --danger: #cf2f36;
@@ -584,3 +584,115 @@ html[data-nav="back"]::view-transition-new(root) { animation-name: vt-in-left; }
   *, *::before, *::after { animation: none !important; transition: none !important; }
   ::view-transition-group(*), ::view-transition-old(*), ::view-transition-new(*) { animation: none !important; }
 }
+
+/* ---------- replies, edits, reactions ---------- */
+
+.bubble.gone { background: transparent; box-shadow: inset 0 0 0 1.5px var(--line); color: var(--text-3); font-style: italic; font-size: 14px; }
+.mine .bubble.gone { background: transparent; color: var(--text-3); }
+.mine .bubble.gone .time { color: var(--text-3); }
+
+.qt {
+  display: grid; gap: 1px; margin: 0 0 6px; padding: 6px 10px; border-radius: 12px; cursor: pointer; text-align: left;
+  background: color-mix(in srgb, var(--text) 8%, transparent);
+  box-shadow: inset 3px 0 0 hsl(var(--hue, 200) 80% var(--name-l));
+}
+.qt b { font-size: 12.5px; font-weight: 700; color: hsl(var(--hue, 200) 80% var(--name-l)); }
+.mine .qt { background: color-mix(in srgb, var(--zap-ink) 10%, transparent); box-shadow: inset 3px 0 0 color-mix(in srgb, var(--zap-ink) 55%, transparent); }
+.mine .qt b { color: var(--zap-ink); }
+.qx { font-size: 13.5px; line-height: 1.3; opacity: .85; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+.qx.gone { font-style: italic; opacity: .6; }
+
+.bubble.armed { box-shadow: 0 0 0 2px var(--zap); }
+.bubble { transition: transform .22s cubic-bezier(.2, .8, .2, 1); }
+.m.flash .bubble, .mine.flash .bubble { animation: flash 1.4s ease; }
+@keyframes flash { 0%, 55% { box-shadow: 0 0 0 3px var(--zap); } 100% { box-shadow: 0 0 0 3px transparent; } }
+
+/* The chips tuck up against the bottom edge of their bubble, overlapping it a little. */
+.m, .mine { row-gap: 0; }
+.reacts { display: flex; flex-wrap: wrap; gap: 4px; margin-top: -9px; position: relative; z-index: 1; }
+.m .reacts { grid-column: 2; padding-left: 10px; }
+.mine .reacts { justify-content: flex-end; padding-right: 10px; }
+.mine .status { margin-top: 3px; }
+.react {
+  display: inline-flex; align-items: center; gap: 4px; min-height: 28px; padding: 0 9px; border-radius: 999px;
+  background: var(--card); box-shadow: inset 0 0 0 1.5px var(--line), 0 1px 3px rgba(0, 0, 0, .12); font-size: 13.5px;
+}
+/* A 44px touch area around the small chip, without making it look bigger. */
+.react::after { content: ''; position: absolute; inset: -8px -4px; }
+.react { position: relative; }
+.react .n { font: 500 12px var(--mono); color: var(--text-2); }
+.react.mine { background: color-mix(in srgb, var(--zap) 22%, var(--card)); box-shadow: inset 0 0 0 1.5px var(--zap); }
+.react:active { transform: scale(.94); }
+
+.react-bar { display: flex; justify-content: space-between; gap: 4px; padding: 4px; margin-bottom: 8px; border-radius: 999px; background: var(--card); }
+.react-pick { width: 46px; height: 46px; border-radius: 50%; font-size: 24px; display: grid; place-items: center; }
+.react-pick.mine { background: color-mix(in srgb, var(--zap) 28%, transparent); box-shadow: inset 0 0 0 2px var(--zap); }
+.react-pick:active { transform: scale(.88); }
+
+.ctx-bar { display: flex; align-items: center; gap: 10px; margin: 6px 12px 0; padding: 6px 6px 6px 14px; border-radius: var(--r-md); background: var(--card); box-shadow: inset 3px 0 0 var(--zap); }
+.ctx-bar .ic { width: 18px; height: 18px; color: var(--zap); flex: none; }
+.ctx-text { flex: 1; min-width: 0; display: grid; font-size: 13px; color: var(--text-2); }
+.ctx-text b { color: var(--text); font-weight: 650; }
+.ctx-bar .round { width: 40px; height: 40px; background: transparent; }
+.ctx-bar .round .ic { color: var(--text-2); }
+.ctx-bar[hidden] { display: none; }
+@media (prefers-reduced-motion: reduce) { .bubble { transition: none; } .m.flash .bubble, .mine.flash .bubble { animation: none; box-shadow: 0 0 0 3px var(--zap); } }
+
+/* ---------- mentions, forwards, typing, pins, search ---------- */
+
+.mention { font-weight: 650; color: color-mix(in srgb, var(--text) 78%, hsl(262 80% 62%)); background: color-mix(in srgb, hsl(262 80% 62%) 16%, transparent); border-radius: 6px; padding: 0 3px; }
+.mention.me { background: color-mix(in srgb, var(--zap) 45%, transparent); color: var(--text); }
+.mine .mention { color: var(--zap-ink); background: color-mix(in srgb, var(--zap-ink) 14%, transparent); }
+.aimed .bubble { box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--zap) 75%, transparent); }
+.badge.mention { background: hsl(262 78% 66%); color: #fff; }
+
+.fwd { display: flex; align-items: center; gap: 5px; margin-bottom: 3px; font-size: 12px; font-style: italic; color: var(--text-3); }
+.fwd .ic { width: 13px; height: 13px; }
+.mine .fwd { color: color-mix(in srgb, var(--zap-ink) 65%, transparent); }
+
+.typing-line { height: 22px; padding: 0 18px; display: flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--text-3); overflow: hidden; white-space: nowrap; }
+.dots { display: inline-flex; gap: 3px; }
+.dots i { width: 5px; height: 5px; border-radius: 50%; background: var(--text-3); animation: dot 1.2s ease-in-out infinite; }
+.dots i:nth-child(2) { animation-delay: .15s; }
+.dots i:nth-child(3) { animation-delay: .3s; }
+@keyframes dot { 0%, 60%, 100% { opacity: .3; transform: translateY(0); } 30% { opacity: 1; transform: translateY(-3px); } }
+
+.mention-bar { display: flex; gap: 8px; overflow-x: auto; padding: 6px 12px 0; scrollbar-width: none; }
+.mention-bar::-webkit-scrollbar { display: none; }
+.mention-bar[hidden] { display: none; }
+.mention-opt { flex: none; display: inline-flex; align-items: center; gap: 8px; min-height: 44px; padding: 0 14px 0 6px; border-radius: 999px; background: var(--card); box-shadow: inset 0 0 0 1px var(--line); font-weight: 600; font-size: 14px; }
+.mention-opt .av { width: 32px; height: 32px; font-size: 13px; }
+
+.banner .ic:last-child:not(:first-child) { margin-left: auto; width: 16px; height: 16px; color: var(--text-3); }
+.pin-row { display: flex; align-items: center; gap: 6px; }
+.pin-main { flex: 1; min-width: 0; display: grid; text-align: left; min-height: 56px; align-content: center; padding: 6px 14px; border-radius: 14px; }
+.pin-main:active { background: var(--card-2); }
+.pin-main b { font-size: 13px; color: var(--text-2); }
+.pin-main .clip { font-size: 15px; }
+
+.search-results { gap: 4px; max-height: 50dvh; overflow-y: auto; }
+.result { display: grid; gap: 2px; text-align: left; padding: 10px 14px; border-radius: 14px; background: var(--card); min-height: 56px; }
+.result:active { background: var(--card-2); }
+.result-head { display: flex; justify-content: space-between; font-size: 12.5px; color: var(--text-3); }
+.result-head b { color: var(--text); }
+.result-text { font-size: 15px; overflow-wrap: anywhere; }
+.result-text mark { background: color-mix(in srgb, var(--zap) 55%, transparent); color: inherit; border-radius: 4px; padding: 0 1px; }
+
+/* Message under a field: a hint, or what to fix. */
+.field-note { min-height: 20px; margin-top: 8px; font-size: 13.5px; line-height: 1.4; color: var(--text-2); overflow-wrap: anywhere; }
+.field-note.bad { color: var(--danger); font-weight: 600; }
+.field[aria-invalid="true"] { box-shadow: inset 0 0 0 2px var(--danger); }
+
+/* ---------- Joining a chat on the Wi-Fi ---------- */
+
+.notice { width: 100%; margin-top: 10px; padding: 14px 16px; border-radius: 18px; background: var(--bg-2); display: grid; gap: 10px; text-align: left; }
+.notice p { font-size: 14px; font-weight: 600; line-height: 1.4; }
+.notice-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.notice-actions .btn { flex: 1 1 120px; }
+.host-list { display: grid; gap: 8px; margin: 4px 0 12px; }
+.host-row { display: grid; gap: 2px; text-align: left; min-height: 56px; padding: 10px 16px; border-radius: 16px; background: var(--bg-2); }
+.host-row b { font-size: 15px; }
+.host-row small { color: var(--text-3); font-size: 12.5px; overflow-wrap: anywhere; }
+.host-row:active { transform: scale(.98); }
+.join-row { display: flex; gap: 8px; align-items: stretch; }
+.join-row .field { flex: 1; min-width: 0; }

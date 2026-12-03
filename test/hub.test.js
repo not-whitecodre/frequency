@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { Hub, buildRules, cleanText, DEFAULT_RULES } from '../server/hub.js';
+import { Hub, buildRules, cleanText, DEFAULT_RULES, REACTIONS } from '../server/hub.js';
 
 // ---- helpers ----------------------------------------------------------------
 
@@ -398,15 +398,18 @@ test('pin and remove messages', () => {
   frame(hub, ann, { t: 'mod.pin', space: code, id: 'm1' });
   assert.equal(ann.last('error').code, 'forbidden');
   frame(hub, owner, { t: 'mod.pin', space: code, id: 'm1' });
-  assert.equal(ann.last('pinned').id, 'm1');
+  assert.deepEqual(ann.last('pinned').ids, ['m1']);
   frame(hub, owner, { t: 'mod.pin', space: code, id: 'nope' });
   assert.equal(owner.last('error').code, 'unknown_message');
   frame(hub, owner, { t: 'mod.remove', space: code, id: 'm1' });
-  assert.equal(ann.last('removed').id, 'm1');
+  assert.equal(ann.last('deleted').id, 'm1');
   const late = hello(hub, 'Late');
   joinSpace(hub, late, code);
-  assert.equal(late.last('joined').history.length, 0);
-  assert.equal(late.last('joined').pinned, null);
+  const [gone] = late.last('joined').history;
+  assert.deepEqual([gone.deleted, gone.text], ['mod', ''], 'a removed message stays as an empty marker');
+  assert.deepEqual(late.last('joined').pinned, []);
+  frame(hub, owner, { t: 'mod.pin', space: code, id: 'm1' });
+  assert.equal(owner.last('error').code, 'unknown_message', 'a deleted message cannot be pinned');
 });
 
 // ---- owner controls ---------------------------------------------------------
@@ -485,4 +488,275 @@ test('unknown frames and malformed ids are rejected without crashing', () => {
   assert.equal(ann.last('error').code, 'forbidden');
   frame(hub, ann, null);
   assert.equal(ann.last('error').code, 'bad_frame');
+});
+
+// ---- replies, edits, deletes, reactions -------------------------------------
+
+const send = (hub, c, o) => frame(hub, c, { t: 'msg.send', ...o });
+
+test('a reply carries a short copy of the message it answers', () => {
+  const { hub, owner, ann, code } = setup();
+  say(hub, owner, code, 'm1', 'Is the projector working?');
+  send(hub, ann, { space: code, id: 'r1', text: 'Yes, checked it', replyTo: 'm1' });
+  const msg = owner.last('msg').msg;
+  assert.deepEqual(msg.replyTo, { id: 'm1', uid: owner.uid, name: 'Owner', text: 'Is the projector working?' });
+  // The quote is cut short, and a reply to something unknown just goes out as a normal message.
+  say(hub, owner, code, 'long', 'x'.repeat(300));
+  send(hub, ann, { space: code, id: 'r2', text: 'wow', replyTo: 'long' });
+  assert.equal(owner.last('msg').msg.replyTo.text.length, 120);
+  send(hub, ann, { space: code, id: 'r3', text: 'hello?', replyTo: 'nope' });
+  assert.equal(owner.last('msg').msg.replyTo, undefined);
+  assert.ok(ann.last('ack'));
+});
+
+test('editing: only the author, text changes for everyone, quotes follow, "edited" is recorded', () => {
+  const { hub, owner, ann, code } = setup();
+  say(hub, ann, code, 'm1', 'meet at 5');
+  send(hub, owner, { space: code, id: 'r1', text: 'ok', replyTo: 'm1' });
+  frame(hub, owner, { t: 'msg.edit', space: code, id: 'm1', text: 'hacked' });
+  assert.equal(owner.last('error').code, 'forbidden', 'not your message');
+  frame(hub, ann, { t: 'msg.edit', space: code, id: 'm1', text: '  meet at 6  ' });
+  const ev = owner.last('edited');
+  assert.deepEqual([ev.id, ev.text], ['m1', 'meet at 6']);
+  assert.ok(ev.edited > 0);
+  assert.ok(ann.last('edited'), 'the author is told too');
+  const late = hello(hub, 'Late');
+  joinSpace(hub, late, code);
+  const h = late.last('joined').history;
+  assert.equal(h.find((m) => m.id === 'm1').text, 'meet at 6');
+  assert.ok(h.find((m) => m.id === 'm1').edited);
+  assert.equal(h.find((m) => m.id === 'r1').replyTo.text, 'meet at 6', 'the quote follows the edit');
+  frame(hub, ann, { t: 'msg.edit', space: code, id: 'm1', text: '   ' });
+  assert.equal(ann.last('error').code, 'empty');
+  frame(hub, ann, { t: 'msg.edit', space: code, id: 'nope', text: 'x' });
+  assert.equal(ann.last('error').code, 'unknown_message');
+});
+
+test('editing cannot get around mute or announcement-only rules, and respects max length', () => {
+  const { hub, owner, ann, code } = setup({ maxLen: 20 });
+  say(hub, ann, code, 'm1', 'hello');
+  frame(hub, ann, { t: 'msg.edit', space: code, id: 'm1', text: 'x'.repeat(50) });
+  assert.equal(owner.last('edited').text.length, 20, 'cut to the space limit');
+  frame(hub, owner, { t: 'mod.mute', space: code, uid: ann.uid, ms: 60000 });
+  frame(hub, ann, { t: 'msg.edit', space: code, id: 'm1', text: 'sneaky' });
+  assert.equal(ann.last('error').code, 'muted');
+  frame(hub, owner, { t: 'mod.mute', space: code, uid: ann.uid, ms: 0 });
+  frame(hub, owner, { t: 'space.update', space: code, rules: { post: 'mods' } });
+  frame(hub, ann, { t: 'msg.edit', space: code, id: 'm1', text: 'sneaky' });
+  assert.equal(ann.last('error').code, 'read_only');
+});
+
+test('deleting: authors delete their own, moderators anyone, others cannot; the text is erased everywhere', () => {
+  const { hub, owner, ann, code } = setup();
+  const bob = hello(hub, 'Bob');
+  joinSpace(hub, bob, code);
+  say(hub, ann, code, 'm1', 'secret plan');
+  send(hub, bob, { space: code, id: 'r1', text: 'what?', replyTo: 'm1' });
+  frame(hub, bob, { t: 'msg.delete', space: code, id: 'm1' });
+  assert.equal(bob.last('error').code, 'forbidden', 'only the author or a moderator');
+  frame(hub, ann, { t: 'msg.delete', space: code, id: 'm1' });
+  assert.deepEqual([bob.last('deleted').id, bob.last('deleted').by], ['m1', 'author']);
+  const late = hello(hub, 'Late');
+  joinSpace(hub, late, code);
+  const h = late.last('joined').history;
+  assert.deepEqual([h[0].deleted, h[0].text], ['author', '']);
+  assert.equal(h[1].replyTo.text, '', 'the quote of a deleted message is blanked');
+  assert.equal(JSON.stringify(hub.snapshot()).includes('secret plan'), false, 'gone from saved state too');
+  frame(hub, ann, { t: 'msg.delete', space: code, id: 'm1' });
+  assert.equal(ann.last('error').code, 'unknown_message', 'already deleted');
+  say(hub, bob, code, 'm2', 'rude');
+  frame(hub, owner, { t: 'msg.delete', space: code, id: 'm2' });
+  assert.equal(bob.last('deleted').by, 'mod');
+});
+
+test('a muted member can still delete their own message', () => {
+  const { hub, owner, ann, code } = setup();
+  say(hub, ann, code, 'm1', 'oops');
+  frame(hub, owner, { t: 'mod.mute', space: code, uid: ann.uid, ms: 60000 });
+  frame(hub, ann, { t: 'msg.delete', space: code, id: 'm1' });
+  assert.equal(owner.last('deleted').id, 'm1');
+});
+
+test('deleting the pinned message unpins it', () => {
+  const { hub, owner, ann, code } = setup();
+  say(hub, ann, code, 'm1', 'pin me');
+  frame(hub, owner, { t: 'mod.pin', space: code, id: 'm1' });
+  frame(hub, ann, { t: 'msg.delete', space: code, id: 'm1' });
+  const late = hello(hub, 'Late');
+  joinSpace(hub, late, code);
+  assert.deepEqual(late.last('joined').pinned, []);
+});
+
+test('reactions: one each, same emoji removes it, a new one swaps, only the allowed set', () => {
+  const { hub, owner, ann, code } = setup();
+  say(hub, ann, code, 'm1', 'great news');
+  const react = (c, emoji) => frame(hub, c, { t: 'msg.react', space: code, id: 'm1', emoji });
+  react(owner, REACTIONS[0]);
+  assert.deepEqual(ann.last('reacted').react, { [REACTIONS[0]]: [owner.uid] });
+  react(ann, REACTIONS[0]);
+  assert.deepEqual(owner.last('reacted').react[REACTIONS[0]], [owner.uid, ann.uid]);
+  react(owner, REACTIONS[1]); // swap
+  assert.deepEqual(ann.last('reacted').react, { [REACTIONS[0]]: [ann.uid], [REACTIONS[1]]: [owner.uid] });
+  react(owner, REACTIONS[1]); // take back
+  assert.deepEqual(ann.last('reacted').react, { [REACTIONS[0]]: [ann.uid] });
+  react(ann, REACTIONS[0]);
+  assert.deepEqual(ann.last('reacted').react, {}, 'nothing left');
+  react(owner, '💩');
+  assert.equal(owner.last('error').code, 'bad_reaction');
+  react(owner, REACTIONS[2]);
+  const late = hello(hub, 'Late');
+  joinSpace(hub, late, code);
+  assert.deepEqual(late.last('joined').history[0].react, { [REACTIONS[2]]: [owner.uid] });
+});
+
+test('reactions work in announcement-only spaces, but not for muted people or on deleted messages', () => {
+  const { hub, owner, ann, code } = setup({ post: 'mods' });
+  say(hub, owner, code, 'm1', 'Doors open at 9');
+  frame(hub, ann, { t: 'msg.react', space: code, id: 'm1', emoji: REACTIONS[0] });
+  assert.ok(owner.last('reacted'), 'members can respond to announcements');
+  frame(hub, owner, { t: 'mod.mute', space: code, uid: ann.uid, ms: 60000 });
+  frame(hub, ann, { t: 'msg.react', space: code, id: 'm1', emoji: REACTIONS[1] });
+  assert.equal(ann.last('error').code, 'muted');
+  frame(hub, owner, { t: 'msg.delete', space: code, id: 'm1' });
+  frame(hub, owner, { t: 'msg.react', space: code, id: 'm1', emoji: REACTIONS[0] });
+  assert.equal(owner.last('error').code, 'unknown_message');
+});
+
+test('replies, edits, deletes and reactions survive a save and restore, and bad data is cleaned', () => {
+  const { hub, owner, ann, code } = setup();
+  say(hub, owner, code, 'm1', 'original');
+  send(hub, ann, { space: code, id: 'r1', text: 'reply', replyTo: 'm1' });
+  frame(hub, owner, { t: 'msg.edit', space: code, id: 'm1', text: 'original v2' });
+  frame(hub, ann, { t: 'msg.react', space: code, id: 'r1', emoji: REACTIONS[3] });
+  say(hub, ann, code, 'm3', 'to delete');
+  frame(hub, ann, { t: 'msg.delete', space: code, id: 'm3' });
+  const saved = JSON.parse(JSON.stringify(hub.snapshot()));
+  saved.spaces[0].history.find((m) => m.id === 'r1').react['💩'] = ['x']; // not an allowed emoji
+  saved.spaces[0].history.find((m) => m.id === 'r1').replyTo.text = 7; // junk
+  const fresh = new Hub();
+  fresh.restore(saved);
+  const again = hello(fresh, 'Owner');
+  joinSpace(fresh, again, code);
+  const h = again.last('joined').history;
+  assert.ok(h.find((m) => m.id === 'm1').edited);
+  assert.equal(h.find((m) => m.id === 'r1').replyTo.id, 'm1');
+  assert.deepEqual(h.find((m) => m.id === 'r1').react, { [REACTIONS[3]]: [ann.uid] });
+  assert.equal(h.find((m) => m.id === 'm3').deleted, 'author');
+});
+
+// ---- several pins, forwards, mentions, typing -------------------------------
+
+test('several messages can be pinned (up to five); one can be unpinned; all can be cleared', () => {
+  const { hub, owner, ann, code } = setup();
+  for (let i = 1; i <= 6; i++) say(hub, ann, code, `m${i}`, `message ${i}`);
+  for (let i = 1; i <= 5; i++) frame(hub, owner, { t: 'mod.pin', space: code, id: `m${i}` });
+  assert.deepEqual(ann.last('pinned').ids, ['m1', 'm2', 'm3', 'm4', 'm5']);
+  frame(hub, owner, { t: 'mod.pin', space: code, id: 'm6' });
+  assert.equal(owner.last('error').code, 'too_many_pins');
+  frame(hub, owner, { t: 'mod.pin', space: code, id: 'm3', on: false });
+  assert.deepEqual(ann.last('pinned').ids, ['m1', 'm2', 'm4', 'm5']);
+  frame(hub, owner, { t: 'mod.pin', space: code, id: 'm6' });
+  assert.deepEqual(ann.last('pinned').ids, ['m1', 'm2', 'm4', 'm5', 'm6'], 'newest goes last');
+  frame(hub, owner, { t: 'mod.pin', space: code, id: 'm1' });
+  assert.deepEqual(ann.last('pinned').ids, ['m1', 'm2', 'm4', 'm5', 'm6'], 'pinning twice changes nothing');
+  frame(hub, ann, { t: 'mod.pin', space: code, id: 'm1', on: false });
+  assert.equal(ann.last('error').code, 'forbidden', 'members cannot pin or unpin');
+  frame(hub, owner, { t: 'mod.pin', space: code, id: null });
+  assert.deepEqual(ann.last('pinned').ids, []);
+});
+
+test('deleting a pinned message removes just that pin', () => {
+  const { hub, owner, ann, code } = setup();
+  say(hub, ann, code, 'm1', 'one');
+  say(hub, ann, code, 'm2', 'two');
+  frame(hub, owner, { t: 'mod.pin', space: code, id: 'm1' });
+  frame(hub, owner, { t: 'mod.pin', space: code, id: 'm2' });
+  frame(hub, ann, { t: 'msg.delete', space: code, id: 'm1' });
+  const late = hello(hub, 'Late');
+  joinSpace(hub, late, code);
+  assert.deepEqual(late.last('joined').pinned, ['m2']);
+});
+
+test('forwarded messages keep the original author’s name and nothing else', () => {
+  const { hub, owner, ann, code } = setup();
+  frame(hub, ann, { t: 'msg.send', space: code, id: 'f1', text: 'the wifi password is on the board', fwd: { name: 'Owner', evil: '<b>x</b>' } });
+  const got = owner.last('msg').msg;
+  assert.deepEqual(got.fwd, { name: 'Owner' });
+  assert.equal(got.from.name, 'Ann', 'the forwarder is the sender');
+  frame(hub, ann, { t: 'msg.send', space: code, id: 'f2', text: 'plain', fwd: 'nonsense' });
+  assert.equal(owner.last('msg').msg.fwd, undefined);
+});
+
+test('@mentions: matched by member name, case-insensitive, whole names only, never yourself', () => {
+  const { hub, owner, ann, code } = setup();
+  const anna = hello(hub, 'Anna');
+  joinSpace(hub, anna, code);
+  say(hub, owner, code, 'm1', 'hey @ann can you check?');
+  assert.deepEqual(ann.last('msg').msg.mentions, [ann.uid], '"@ann" is Ann, not Anna');
+  say(hub, owner, code, 'm2', '@ANNA and @Ann, thanks');
+  assert.deepEqual(new Set(ann.last('msg').msg.mentions), new Set([ann.uid, anna.uid]));
+  say(hub, owner, code, 'm3', 'email me@annabel.com');
+  assert.equal(ann.last('msg').msg.mentions, undefined, 'an email address is not a mention');
+  say(hub, ann, code, 'm4', 'note to self @Ann');
+  assert.equal(owner.last('msg').msg.mentions, undefined, 'naming yourself does not count');
+  say(hub, owner, code, 'm5', 'thanks @Ann!');
+  assert.deepEqual(ann.last('msg').msg.mentions, [ann.uid], 'punctuation after a name is fine');
+});
+
+test('editing a message updates who it mentions, and deleting clears it', () => {
+  const { hub, owner, ann, code } = setup();
+  say(hub, owner, code, 'm1', 'hello there');
+  frame(hub, owner, { t: 'msg.edit', space: code, id: 'm1', text: 'hello @Ann' });
+  assert.deepEqual(ann.last('edited').mentions, [ann.uid]);
+  frame(hub, owner, { t: 'msg.edit', space: code, id: 'm1', text: 'hello again' });
+  assert.deepEqual(ann.last('edited').mentions, []);
+  frame(hub, owner, { t: 'msg.edit', space: code, id: 'm1', text: 'hello @Ann' });
+  frame(hub, owner, { t: 'msg.delete', space: code, id: 'm1' });
+  const late = hello(hub, 'Late');
+  joinSpace(hub, late, code);
+  assert.equal(late.last('joined').history[0].mentions, undefined);
+});
+
+test('typing reaches everyone else, is limited, and is not saved', () => {
+  let now = 1_000_000;
+  const { hub, owner, ann, code } = setup({}, { now: () => now });
+  hub.dirty = false;
+  frame(hub, ann, { t: 'typing', space: code });
+  assert.deepEqual([owner.last('typing').uid, owner.last('typing').name], [ann.uid, 'Ann']);
+  assert.equal(ann.last('typing'), undefined, 'not echoed to the person typing');
+  assert.equal(hub.dirty, false, 'typing is not a change to save');
+  frame(hub, ann, { t: 'typing', space: code });
+  assert.equal(owner.all('typing').length, 1, 'a second one straight away is dropped');
+  now += 2000;
+  frame(hub, ann, { t: 'typing', space: code });
+  assert.equal(owner.all('typing').length, 2, 'allowed again after a moment');
+  frame(hub, owner, { t: 'mod.mute', space: code, uid: ann.uid, ms: 60000 });
+  now += 2000;
+  frame(hub, ann, { t: 'typing', space: code });
+  assert.equal(owner.all('typing').length, 2, 'a muted person is not shown as typing');
+});
+
+test('forwards, mentions and several pins survive a save and restore', () => {
+  const { hub, owner, ann, code } = setup();
+  frame(hub, ann, { t: 'msg.send', space: code, id: 'm1', text: 'hi @Owner', fwd: { name: 'Zed' } });
+  frame(hub, owner, { t: 'mod.pin', space: code, id: 'm1' });
+  say(hub, ann, code, 'm2', 'second');
+  frame(hub, owner, { t: 'mod.pin', space: code, id: 'm2' });
+  const saved = JSON.parse(JSON.stringify(hub.snapshot()));
+  saved.spaces[0].pinned.push('ghost'); // a pin for a message that doesn't exist
+  const fresh = new Hub();
+  fresh.restore(saved);
+  const again = hello(fresh, 'Owner');
+  joinSpace(fresh, again, code);
+  const j = again.last('joined');
+  assert.deepEqual(j.pinned, ['m1', 'm2']);
+  assert.deepEqual(j.history[0].fwd, { name: 'Zed' });
+  assert.deepEqual(j.history[0].mentions, [owner.uid]);
+  // An old save with a single pinned id still loads.
+  saved.spaces[0].pinned = 'm2';
+  const old = new Hub();
+  old.restore(saved);
+  const third = hello(old, 'Owner');
+  joinSpace(old, third, code);
+  assert.deepEqual(third.last('joined').pinned, ['m2']);
 });

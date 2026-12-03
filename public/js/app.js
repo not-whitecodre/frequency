@@ -1,9 +1,10 @@
 import {
   h, icon, orb, avatar, hue, clock, dayLabel, plural, newId,
-  toast, sheet, closeSheet, confirmSheet, copyText,
+  toast, sheet, closeSheet, confirmSheet, copyText, fill,
 } from './dom.js';
 import { Net } from './net.js';
 import { DEFAULT_ONLINE_URL } from './config.js';
+import { parseHostAddress, ADDRESS_HELP } from './address.js';
 
 // ============================================================================
 // State
@@ -11,6 +12,9 @@ import { DEFAULT_ONLINE_URL } from './config.js';
 
 const RANK = { member: 0, moderator: 1, owner: 2 };
 const HISTORY_CAP = 300;
+// The reactions people can use. Must match REACTIONS in server/hub.js (a test checks this).
+const REACTIONS = ['👍', '❤️', '😂', '😮', '😢', '🙏'];
+const QUOTE_LEN = 120;
 
 const store = {
   get(k) {
@@ -40,13 +44,22 @@ function loadJSON(key, fallback) {
 // The Android app can talk to its own Wi-Fi host ('local') or to an internet server ('online').
 // Each has its own device identity and its own list of waiting requests, so one server
 // can never act as you on the other. In a normal browser there is only ever one server.
-const keyFor = (k, mode) => (mode === 'online' ? `${k}.online` : k);
-const initialMode = store.get('mode') === 'online' ? 'online' : 'local';
+const keyFor = (k, mode) => (mode === 'online' ? `${k}.online` : mode === 'join' ? `${k}.join` : k);
+// 'local' = this phone hosts, 'join' = it joins another phone's host on the Wi-Fi, 'online' = the internet server.
+const savedMode = store.get('mode');
+const initialMode = savedMode === 'online' ? 'online' : savedMode === 'join' && store.get('joinUrl') ? 'join' : 'local';
 
 const S = {
   mode: initialMode,
-  onlineUrl: store.get('onlineUrl') || DEFAULT_ONLINE_URL,
+  // The built-in address wins, so people can't end up pointed at the wrong server. Only a build with
+  // no default (config.js empty) lets the person type one.
+  onlineUrl: DEFAULT_ONLINE_URL || store.get('onlineUrl') || '',
   public: false, // true when this page is served by an internet (public-mode) server
+  joinUrl: store.get('joinUrl') || '', // the Wi-Fi host this phone joined, e.g. http://192.168.0.5:3000
+  joinName: store.get('joinName') || '',
+  autoConnect: store.get('autoConnect') !== '0', // join a host on the Wi-Fi when the app opens
+  nearby: [], // other hosts found on the Wi-Fi while this phone hosts
+  infoKnown: false, // true once this server has told us what kind of page it is (/api/info)
   home: false, // true when this site has a home page at / to go back to (a hosted site, not the app or a Wi-Fi host)
   clientId: store.get(keyFor('clientId', initialMode)) || newId(),
   name: store.get('name') || '',
@@ -56,7 +69,11 @@ const S = {
   spaces: new Map(), // code -> { info, you, members, history, pinned, pending }
   waiting: new Map(loadJSON(keyFor('waiting', initialMode), [])), // code -> space name (awaiting approval)
   unread: new Map(),
-  outbox: new Map(), // id -> { id, space, text, at, state: sending|waiting|failed, reason }
+  outbox: new Map(), // id -> { id, space, text, at, state: sending|waiting|failed, reason, quote? }
+  replying: new Map(), // space code -> the message being replied to { id, uid, name, text }
+  editing: new Map(), // space code -> the message being edited { id, text }
+  typing: new Map(), // space code -> Map(uid -> { name, until }) of people typing right now
+  mentioned: new Set(), // space codes with an unread message that names you
   lastPost: new Map(), // code -> local ms of my last post (for slow mode)
   seenSent: new Set(),
   drafts: new Map(),
@@ -97,7 +114,9 @@ function normalizeServerUrl(input) {
 
 // Where the chat connection goes: the online server in Online mode, otherwise this page's own server.
 function serverWsUrl() {
-  if (S.mode !== 'online' || !S.onlineUrl || !hostBridge()) return null;
+  if (!hostBridge()) return null;
+  if (S.mode === 'join' && S.joinUrl) return `ws://${new URL(S.joinUrl).host}/ws`;
+  if (S.mode !== 'online' || !S.onlineUrl) return null;
   const url = new URL(S.onlineUrl);
   return `${url.protocol === 'https:' ? 'wss:' : 'ws:'}//${url.host}/ws`;
 }
@@ -122,6 +141,8 @@ const ERR = {
   bad_name: 'That name is too short.',
   empty: 'Write something first.',
   unknown_message: 'That message is gone.',
+  bad_reaction: "That reaction isn't available.",
+  too_many_pins: 'You can pin up to 5 messages. Unpin one first.',
   no_member: "That person isn't in the space any more.",
   no_request: 'That request was already handled.',
   bad_duration: "That mute length isn't allowed.",
@@ -167,7 +188,7 @@ function onFrame(f) {
       setTimeout(() => {
         for (const code of S.waiting.keys()) net.send({ t: 'space.join', space: code });
         for (const m of S.outbox.values()) {
-          if (m.state === 'sending') net.send({ t: 'msg.send', space: m.space, id: m.id, text: m.text });
+          if (m.state === 'sending') net.send(outboxFrame(m));
         }
       }, 0);
       break;
@@ -255,9 +276,11 @@ function onFrame(f) {
       const target = S.spaces.get(f.msg.space);
       if (!target || target.history.some((m) => m.id === f.msg.id)) break;
       insertMessage(target, f.msg);
+      S.typing.get(f.msg.space)?.delete(f.msg.from.uid); // they sent it, so they're done typing
       const viewing = current.view === 'chat' && current.code === f.msg.space && document.visibilityState === 'visible';
       if (!viewing) {
         S.unread.set(f.msg.space, (S.unread.get(f.msg.space) ?? 0) + 1);
+        if (f.msg.mentions?.includes(S.me?.uid)) S.mentioned.add(f.msg.space);
         buzz();
       }
       break;
@@ -277,6 +300,8 @@ function onFrame(f) {
           text,
           quick: target.info.rules.quick.includes(text),
           ts: f.ts,
+          ...(out.quote ? { replyTo: out.quote } : {}),
+          ...(out.fwd ? { fwd: out.fwd } : {}),
         });
       }
       break;
@@ -295,13 +320,64 @@ function onFrame(f) {
       break;
 
     case 'pinned':
-      if (sp) sp.pinned = f.id;
+      if (sp) sp.pinned = f.ids ?? [];
       break;
 
-    case 'removed':
+    case 'typing': {
+      if (!sp || f.uid === S.me?.uid) break;
+      let who = S.typing.get(f.space);
+      if (!who) S.typing.set(f.space, (who = new Map()));
+      who.set(f.uid, { name: f.name, until: Date.now() + 4500 });
+      setTimeout(schedule, 4600); // and drop them again when it runs out
+      break;
+    }
+
+    case 'edited':
       if (sp) {
-        sp.history = sp.history.filter((m) => m.id !== f.id);
-        if (sp.pinned === f.id) sp.pinned = null;
+        const m = sp.history.find((x) => x.id === f.id);
+        if (m) {
+          m.text = f.text;
+          m.edited = f.edited;
+          m.quick = sp.info.rules.quick.includes(f.text);
+          if (f.mentions?.length) m.mentions = f.mentions;
+          else delete m.mentions;
+        }
+        for (const r of sp.history) if (r.replyTo?.id === f.id) r.replyTo.text = f.text.slice(0, QUOTE_LEN);
+        if (S.replying.get(f.space)?.id === f.id) S.replying.get(f.space).text = f.text.slice(0, QUOTE_LEN);
+      }
+      break;
+
+    case 'deleted':
+      if (sp) {
+        const m = sp.history.find((x) => x.id === f.id);
+        if (m) {
+          m.deleted = f.by;
+          m.text = '';
+          m.quick = false;
+          delete m.edited;
+          delete m.react;
+          delete m.replyTo;
+          delete m.seenBy;
+          delete m.fwd;
+          delete m.mentions;
+        }
+        for (const r of sp.history) if (r.replyTo?.id === f.id) r.replyTo.text = '';
+        sp.pinned = (sp.pinned ?? []).filter((x) => x !== f.id);
+        if (S.replying.get(f.space)?.id === f.id) S.replying.delete(f.space);
+        if (S.editing.get(f.space)?.id === f.id) {
+          composers.get(f.space)?.cancel();
+          toast('That message was deleted.');
+        }
+      }
+      break;
+
+    case 'reacted':
+      if (sp) {
+        const m = sp.history.find((x) => x.id === f.id);
+        if (m) {
+          if (f.react && Object.keys(f.react).length) m.react = f.react;
+          else delete m.react;
+        }
       }
       break;
 
@@ -331,7 +407,7 @@ function onError(f) {
       setTimeout(() => {
         if (!S.outbox.has(out.id)) return;
         out.state = 'sending';
-        net.send({ t: 'msg.send', space: out.space, id: out.id, text: out.text });
+        net.send(outboxFrame(out));
         schedule();
       }, f.retryAfterMs + 60);
     } else {
@@ -393,14 +469,48 @@ function joinSpace(code, pin) {
 }
 
 function sendText(code, raw) {
+  // If a reply is in progress, this message answers it, then the reply context is done.
+  const quote = S.replying.get(code) ?? null;
+  S.replying.delete(code);
+  queueMessage(code, raw, { quote });
+}
+
+// Puts a message in the outbox and sends it. `quote` makes it a reply; `fwd` ({ name }) marks it as
+// forwarded from someone.
+function queueMessage(code, raw, { quote = null, fwd = null } = {}) {
   const sp = S.spaces.get(code);
   const text = clean(raw, sp?.info.rules.maxLen ?? 1000);
-  if (!sp || !text) return;
+  if (!sp || !text) return null;
   const id = newId();
-  S.outbox.set(id, { id, space: code, text, at: Date.now(), state: 'sending' });
+  S.outbox.set(id, { id, space: code, text, at: Date.now(), state: 'sending', ...(quote ? { quote } : {}), ...(fwd ? { fwd } : {}) });
   S.lastPost.set(code, Date.now());
-  net.send({ t: 'msg.send', space: code, id, text });
+  net.send({ t: 'msg.send', space: code, id, text, ...(quote ? { replyTo: quote.id } : {}), ...(fwd ? { fwd } : {}) });
   schedule();
+  return id;
+}
+
+// What a resend of an outbox message looks like.
+const outboxFrame = (m) => ({ t: 'msg.send', space: m.space, id: m.id, text: m.text, ...(m.quote ? { replyTo: m.quote.id } : {}), ...(m.fwd ? { fwd: m.fwd } : {}) });
+
+// ---- reply / edit / delete / react -----------------------------------------
+
+const composers = new Map(); // space code -> { reply(m), edit(m), cancel() } for the open composer
+const typedAt = new Map(); // space code -> when we last told the others we were typing
+
+const quoteOf = (m) => ({ id: m.id, uid: m.from.uid, name: m.from.name, text: m.text.slice(0, QUOTE_LEN) });
+
+function reactTo(code, id, emoji) {
+  if (!requireOnline()) return;
+  net.send({ t: 'msg.react', space: code, id, emoji });
+  tap();
+}
+
+function jumpTo(id) {
+  const el = document.querySelector(`.thread [data-id="${CSS.escape(id)}"]`);
+  if (!el) return toast('That message is no longer here.');
+  el.scrollIntoView({ block: 'center', behavior: reducedMotion() ? 'auto' : 'smooth' });
+  el.classList.add('flash');
+  setTimeout(() => el.classList.remove('flash'), 1500);
 }
 
 function slowWait(sp, code) {
@@ -508,7 +618,7 @@ function renderConn() {
   }
   bar.hidden = false;
   bar.className = `conn ${S.conn}`;
-  bar.replaceChildren(
+  fill(bar,
     h('span', { class: 'spin', 'aria-hidden': 'true' }),
     S.conn === 'connecting' ? (isOnline() ? 'Connecting to the server…' : 'Connecting to the host…') : (isOnline() ? "Can't reach the server. Retrying…" : "Can't reach the host. Retrying…"),
     h('a', { href: '#/help' }, 'Help'),
@@ -685,16 +795,180 @@ function resetServerState(mode) {
 }
 
 function switchMode(mode) {
+  // Join with nobody chosen yet, or tapped again while joined: pick a chat.
+  if (mode === 'join' && (S.mode === 'join' || !S.joinUrl)) return joinSheet();
   if (mode === S.mode) return;
   if (mode === 'online' && !S.onlineUrl) return openOnlineSheet(() => switchMode('online'));
   resetServerState(mode);
-  // Online: stop hosting (no notification, no locks). Local: start hosting again.
+  // Online and Join: this phone is only a client (no notification, no locks). Host: start hosting again.
   try {
     hostBridge()?.setHosting({ enabled: mode === 'local' });
   } catch {
     /* older host build */
   }
-  toast(mode === 'online' ? 'Connected to the online server.' : 'Back on your Wi-Fi.');
+  // Choosing Host by hand means "stay a host": opening the app won't pull this phone into someone else's chat.
+  if (mode === 'local') store.set('hostPinned', '1');
+  toast(mode === 'online' ? 'Connected to the online server.' : mode === 'join' ? `Joined ${joinLabel()}.` : 'Hosting on your Wi-Fi.');
+}
+
+const joinLabel = () => S.joinName || S.joinUrl.replace(/^https?:\/\//, '');
+
+// Joins another phone's chat on this Wi-Fi.
+function joinHost(url, name = '') {
+  const origin = new URL(url).origin;
+  S.joinUrl = origin;
+  S.joinName = name;
+  store.set('joinUrl', origin);
+  store.set('joinName', name);
+  store.set('hostPinned', '0');
+  S.nearby = [];
+  resetServerState('join');
+  try {
+    hostBridge()?.setHosting({ enabled: false });
+  } catch {
+    /* older host build */
+  }
+  toast(`Joined ${joinLabel()}.`);
+}
+
+// Other Frequency hosts on this Wi-Fi, best first (most people). null when this app can't search.
+async function findHosts() {
+  const host = hostBridge();
+  if (!host?.discover) return null;
+  try {
+    const found = await host.discover();
+    return (found?.hosts ?? []).filter((x) => x && typeof x.url === 'string');
+  } catch {
+    return [];
+  }
+}
+
+// How busy this phone's own chat is, so two phones that both host settle on one (the busier one, then the lower address).
+async function outranksSelf(other) {
+  try {
+    const mine = await (await fetch('/healthz', { cache: 'no-store' })).json();
+    const info = await (await fetch('/api/info', { cache: 'no-store' })).json();
+    const ip = (info?.url ?? '').replace(/^https?:\/\//, '').split(':')[0];
+    const num = (a) => a.split('.').reduce((n, x) => n * 256 + Number(x), 0);
+    const users = Number(mine?.users ?? 0);
+    if (other.users !== users) return other.users > users;
+    return !ip || num(other.ip) < num(ip);
+  } catch {
+    return true;
+  }
+}
+
+let checkingHosts = false;
+// On opening the app (and a little after): look for a host on the Wi-Fi and join it, so people on the same
+// Wi-Fi end up in one chat without typing anything. Only the first look joins on its own; later ones just
+// offer, so two phones that start together can't join each other.
+async function autoConnect(first = false) {
+  if (checkingHosts || !hostBridge()?.discover || S.mode === 'online') return;
+  if (S.mode === 'join' ? !S.autoConnect : false) return;
+  checkingHosts = true;
+  try {
+    const found = await findHosts();
+    if (!found || S.mode === 'online') return;
+    if (S.mode === 'join') {
+      // Rejoin the same host; only move if it's gone and another one is there.
+      if (!found.length || found.some((x) => x.url === S.joinUrl)) return;
+      if (S.autoConnect) joinHost(found[0].url, found[0].name ?? '');
+      return;
+    }
+    if (!found.length) {
+      S.nearby = [];
+    } else if (first && S.autoConnect && store.get('hostPinned') !== '1' && await outranksSelf(found[0])) {
+      return joinHost(found[0].url, found[0].name ?? '');
+    } else {
+      S.nearby = found;
+    }
+    schedule();
+  } finally {
+    checkingHosts = false;
+  }
+}
+
+// The sheet for joining a chat: hosts found on this Wi-Fi, the camera, an address, and the auto-connect switch.
+function joinSheet() {
+  sheet('Join a chat on this Wi-Fi', (close) => {
+    const status = h('p', { class: 'sheet-text', role: 'status' });
+    const list = h('div', { class: 'host-list' });
+    const search = h('button', { class: 'btn ghost', type: 'button', onclick: () => look() }, 'Search again');
+    const note = h('p', { class: 'field-note', id: 'join-note', role: 'status' });
+    const input = h('input', {
+      class: 'field', id: 'join-host', inputmode: 'url', autocapitalize: 'none', autocomplete: 'off', spellcheck: 'false',
+      placeholder: '192.168.0.12:3000', enterkeyhint: 'go', 'aria-describedby': 'join-note',
+    });
+    const fail = (text) => {
+      note.className = 'field-note bad';
+      note.textContent = text;
+      input.setAttribute('aria-invalid', 'true');
+    };
+    input.addEventListener('input', () => {
+      input.removeAttribute('aria-invalid');
+      note.className = 'field-note';
+      note.textContent = '';
+    });
+    const joinTo = (text) => {
+      if (/^https:/i.test(String(text).trim())) return fail('That’s an online link. Open it in a browser, or switch this app to Online.');
+      const found = parseHostAddress(text);
+      if (found.error) return fail(found.error);
+      close();
+      joinHost(found.url);
+    };
+    async function look() {
+      search.disabled = true;
+      list.replaceChildren();
+      status.textContent = 'Looking for chats on this Wi-Fi…';
+      const found = await findHosts();
+      search.disabled = false;
+      if (found === null) {
+        status.textContent = 'This app can’t search for chats. Scan a QR code or type the address below.';
+        return;
+      }
+      status.textContent = found.length
+        ? `Found ${plural(found.length, 'chat')} on this Wi-Fi. Tap one to join.`
+        : 'No chats found. Ask the host to open Frequency on their phone, then search again.';
+      list.replaceChildren(...found.map((x) => h('button', {
+        class: 'host-row',
+        type: 'button',
+        onclick: () => {
+          close();
+          joinHost(x.url, x.name ?? '');
+        },
+      }, h('b', {}, x.name || x.url.replace(/^https?:\/\//, '')),
+      h('small', {}, `${x.url.replace(/^https?:\/\//, '')} · ${plural(x.users ?? 0, 'person', 'people')}`))));
+    }
+    const scan = async () => {
+      try {
+        const got = await hostBridge().scanQr();
+        if (got?.text) joinTo(got.text);
+      } catch {
+        fail('Couldn’t open the camera. Check that Frequency is allowed to use it.');
+      }
+    };
+    look();
+    return h('form', {
+      class: 'sheet-body',
+      novalidate: true,
+      onsubmit: (e) => {
+        e.preventDefault();
+        joinTo(input.value);
+      },
+    },
+    h('h3', { class: 'sheet-title' }, 'Join a chat on this Wi-Fi'),
+    status,
+    list,
+    h('div', { class: 'sheet-actions' }, search, h('button', { class: 'btn ghost', type: 'button', onclick: scan }, icon('qr'), 'Scan QR code')),
+    h('label', { class: 'label-sm', for: 'join-host' }, 'Or type the host’s address'),
+    h('div', { class: 'join-row' }, input, h('button', { class: 'btn zap', type: 'submit' }, 'Join')),
+    note,
+    toggleRow('Connect automatically', 'When you open the app, join a chat on the Wi-Fi if there is one.', S.autoConnect, (on) => {
+      S.autoConnect = on;
+      store.set('autoConnect', on ? '1' : '0');
+    }),
+    h('button', { class: 'btn ghost', type: 'button', onclick: close }, 'Close'));
+  });
 }
 
 // While this phone hosts, Android may stop the app to save battery and drop everyone. Ask once,
@@ -744,6 +1018,77 @@ function openBatterySheet() {
         type: 'button',
         onclick: () => host?.openAutostart?.(),
       }, 'Also turn on autostart (Xiaomi)')));
+}
+
+// A browser can't connect to a Wi-Fi host from a secure (https) page, so the way in is to open the
+// host's own page: scan its QR code, or type the address shown under it.
+function wifiGuideSheet() {
+  sheet('Join a Wi-Fi chat', (close) => {
+    const input = h('input', {
+      class: 'field',
+      id: 'wifi-host',
+      inputmode: 'url',
+      autocapitalize: 'none',
+      autocomplete: 'off',
+      spellcheck: 'false',
+      placeholder: '192.168.0.12:3000',
+      enterkeyhint: 'go',
+      autofocus: true,
+      'aria-describedby': 'wifi-note',
+    });
+    const note = h('p', { class: 'field-note', id: 'wifi-note', role: 'status' });
+    const open = h('button', { class: 'btn zap', type: 'submit' }, 'Open');
+    const showError = (text) => {
+      note.className = 'field-note bad';
+      note.textContent = text;
+      input.setAttribute('aria-invalid', 'true');
+    };
+    input.addEventListener('input', () => {
+      input.removeAttribute('aria-invalid');
+      note.className = 'field-note';
+      note.textContent = '';
+    });
+    return h('form', {
+      class: 'sheet-body',
+      novalidate: true,
+      onsubmit: (e) => {
+        e.preventDefault();
+        const found = parseHostAddress(input.value);
+        if (found.error) {
+          showError(found.error);
+          input.focus();
+          return;
+        }
+        // The browser can't check the host first (a secure page may not talk to a Wi-Fi address),
+        // so say what's happening and what to check if nothing loads.
+        input.value = `${found.host}:${found.port}`;
+        note.className = 'field-note';
+        note.textContent = `Opening ${found.url}. If nothing loads, check the address, and that you’re on the same Wi-Fi as the host.`;
+        open.disabled = true;
+        open.textContent = 'Opening…';
+        setTimeout(() => {
+          open.disabled = false;
+          open.textContent = 'Open';
+        }, 8000);
+        location.href = found.url;
+      },
+    },
+    h('h3', { class: 'sheet-title' }, 'Join a Wi-Fi chat'),
+    h('p', { class: 'sheet-text' }, 'A chat on your Wi-Fi runs on the host’s phone, so you open its page directly. Make sure you’re on the same Wi-Fi.'),
+    h('p', { class: 'sheet-text' }, 'Easiest: scan the QR code the host shows, with your camera. Or type the address shown under it.'),
+    h('label', { class: 'label-sm', for: 'wifi-host' }, 'Host address'),
+    input,
+    note,
+    h('div', { class: 'sheet-actions' },
+      h('button', { class: 'btn ghost', type: 'button', onclick: close }, 'Cancel'),
+      open));
+  });
+}
+
+// On a Wi-Fi host's own page in a browser, the way back to the online site. Needs internet, so say so when there isn't any.
+function goOnline() {
+  if (navigator.onLine === false) return toast('You’re not connected to the internet, so Online isn’t available right now.', 'bad');
+  location.href = `${DEFAULT_ONLINE_URL}/app/`;
 }
 
 function openOnlineSheet(onSaved) {
@@ -878,25 +1223,27 @@ function pinSheet(code, name, retry = false) {
 
 async function openInvite(sp, { hosting = false } = {}) {
   // The address can change (new Wi-Fi), so ask every time.
+  const joined = Boolean(hostBridge()) && S.mode === 'join';
   try {
-    S.info = await (await fetch('/api/info', { cache: 'no-store' })).json();
+    S.info = joined ? null : await (await fetch('/api/info', { cache: 'no-store' })).json();
   } catch {
     S.info = null;
   }
   try {
+    if (joined) throw new Error('not hosting');
     const health = await (await fetch('/healthz', { cache: 'no-store' })).json();
     S.hostPeople = Math.max(0, (health.users ?? 1) - 1); // everyone except this phone's own chat
   } catch {
     S.hostPeople = 0;
   }
   const online = isOnline();
-  const localUrl = S.info?.url ?? null;
+  const localUrl = joined ? S.joinUrl : (S.info?.url ?? null);
   // Online: the link is the internet server's address. Local: this phone's Wi-Fi address.
   const base = online ? onlineBase() : (localUrl ?? location.origin);
   // An online server's home page is a landing page; the chat itself lives at /app/.
   const url = online ? `${base}/app/` : localUrl;
   const link = sp && url ? `${online ? `${base}/app/` : `${base}/`}#/s/${sp.info.code}` : url;
-  const qrSrc = online ? `/qr.svg?u=${encodeURIComponent(link)}` : `/qr.svg?v=${Date.now()}`;
+  const qrSrc = online || joined ? `/qr.svg?u=${encodeURIComponent(link)}` : `/qr.svg?v=${Date.now()}`;
   sheet(hosting ? 'Hosting' : 'Invite people', (close) =>
     h('div', { class: 'sheet-body invite' },
       h('h3', { class: 'sheet-title' }, hosting ? 'You’re hosting' : 'Invite people'),
@@ -941,30 +1288,156 @@ async function openInvite(sp, { hosting = false } = {}) {
 function messageSheet(sp, m) {
   const code = sp.info.code;
   const mod = isMod(sp);
-  const pinned = sp.pinned === m.id;
+  const own = m.from.uid === S.me?.uid;
+  const pinned = (sp.pinned ?? []).includes(m.id);
+  const muted = !mod && sp.you.muted;
+  const canPost = mod || (sp.info.rules.post !== 'mods' && !sp.you.muted);
+  const mine = Object.keys(m.react ?? {}).find((e) => m.react[e].includes(S.me?.uid));
   sheet('Message options', (close) =>
     h('div', { class: 'sheet-body' },
-      h('div', { class: 'quote' }, h('div', { class: 'quote-head' }, h('b', {}, m.from.name), h('span', {}, clock(m.ts))), h('p', {}, m.text)),
+      !muted && h('div', { class: 'react-bar', role: 'group', 'aria-label': 'React to this message' }, REACTIONS.map((e) => h('button', {
+        class: `react-pick${e === mine ? ' mine' : ''}`,
+        type: 'button',
+        'aria-label': `React ${e}${e === mine ? ' (remove)' : ''}`,
+        'aria-pressed': e === mine ? 'true' : 'false',
+        onclick: () => {
+          close();
+          reactTo(code, m.id, e);
+        },
+      }, e))),
+      h('div', { class: 'quote' }, h('div', { class: 'quote-head' }, h('b', {}, m.from.name), h('span', {}, `${m.edited ? 'edited · ' : ''}${clock(m.ts)}`)), h('p', {}, m.text)),
       m.seenBy?.length > 0 && h('p', { class: 'sheet-note' }, `Seen by ${m.seenBy.join(', ')}${m.seenCount > m.seenBy.length ? ` and ${m.seenCount - m.seenBy.length} more` : ''}.`),
       h('div', { class: 'menu' },
+        canPost && menuItem('reply', 'Reply', () => {
+          close();
+          composers.get(code)?.reply(m);
+        }),
         menuItem('copy', 'Copy text', async () => {
           close();
           toast((await copyText(m.text)) ? 'Copied.' : "Couldn't copy on this device.");
         }),
-        mod && menuItem('pin', pinned ? 'Unpin' : 'Pin to the top', () => {
+        own && canPost && menuItem('edit', 'Edit', () => {
           close();
-          net.send({ t: 'mod.pin', space: code, id: pinned ? null : m.id });
+          composers.get(code)?.edit(m);
         }),
-        mod && menuItem('trash', 'Remove for everyone', () => {
+        menuItem('fwd', 'Forward', () => {
+          close();
+          forwardSheet(sp, m);
+        }),
+        mod && menuItem('pin', pinned ? 'Unpin' : 'Pin', () => {
+          close();
+          if (requireOnline()) net.send({ t: 'mod.pin', space: code, id: m.id, on: !pinned });
+        }),
+        (own || mod) && menuItem('trash', own ? 'Delete' : 'Remove for everyone', () => {
           close();
           confirmSheet({
-            title: 'Remove this message?',
-            body: 'It disappears for everyone in the space.',
-            action: 'Remove',
+            title: own ? 'Delete this message?' : 'Remove this message?',
+            body: 'It’s deleted for everyone in the space.',
+            action: own ? 'Delete' : 'Remove',
             danger: true,
-            onConfirm: () => net.send({ t: 'mod.remove', space: code, id: m.id }),
+            onConfirm: () => (requireOnline() ? net.send({ t: 'msg.delete', space: code, id: m.id }) : null),
           });
         }, 'danger'))));
+}
+
+// Pick another space to forward a message to. Only spaces you can post in are offered.
+function forwardSheet(from, m) {
+  const targets = [...S.spaces.values()].filter((sp) => sp.info.code !== from.info.code && (isMod(sp) || (sp.info.rules.post !== 'mods' && !sp.you.muted)));
+  sheet('Forward message', (close) =>
+    h('div', { class: 'sheet-body' },
+      h('h3', { class: 'sheet-title' }, 'Forward to…'),
+      h('div', { class: 'quote' }, h('div', { class: 'quote-head' }, h('b', {}, m.fwd?.name ?? m.from.name)), h('p', { class: 'clip' }, m.text)),
+      targets.length
+        ? h('div', { class: 'menu' }, targets.map((sp) => h('button', {
+          class: 'menu-item',
+          type: 'button',
+          onclick: () => {
+            if (!requireOnline()) return;
+            close();
+            queueMessage(sp.info.code, m.text, { fwd: { name: m.fwd?.name ?? m.from.name } });
+            toast(`Forwarded to ${sp.info.name}.`);
+          },
+        }, orb(sp.info.code, 32), h('span', {}, sp.info.name))))
+        : h('p', { class: 'sheet-note' }, 'You’re not in another space you can post in. Join or start one, then try again.')));
+}
+
+// All the pinned messages in a space. Tap one to jump to it; moderators can unpin.
+function pinnedSheet(sp) {
+  const code = sp.info.code;
+  const mod = isMod(sp);
+  const list = () => (sp.pinned ?? []).map((id) => sp.history.find((m) => m.id === id)).filter(Boolean);
+  sheet('Pinned messages', (close) => {
+    const body = h('div', { class: 'sheet-body' });
+    const paint = () => {
+      const items = list();
+      fill(body,
+        h('h3', { class: 'sheet-title' }, `Pinned (${items.length})`),
+        items.length ? h('div', { class: 'menu' }, items.map((m) => h('div', { class: 'pin-row' },
+          h('button', {
+            class: 'pin-main',
+            type: 'button',
+            onclick: () => {
+              close();
+              setTimeout(() => jumpTo(m.id), 260);
+            },
+          }, h('b', {}, m.from.name), h('span', { class: 'clip' }, m.text)),
+          mod && h('button', {
+            class: 'round',
+            type: 'button',
+            'aria-label': `Unpin: ${m.text.slice(0, 40)}`,
+            onclick: () => {
+              if (requireOnline()) net.send({ t: 'mod.pin', space: code, id: m.id, on: false });
+              setTimeout(paint, 120);
+            },
+          }, icon('x'))))) : h('p', { class: 'sheet-note' }, 'Nothing is pinned.'),
+        mod && items.length > 1 && h('button', {
+          class: 'btn ghost wide',
+          type: 'button',
+          onclick: () => {
+            if (requireOnline()) net.send({ t: 'mod.pin', space: code, id: null });
+            close();
+          },
+        }, 'Unpin all'));
+    };
+    paint();
+    return body;
+  });
+}
+
+// Search the messages loaded in this space (the last 200). Tap a result to jump to it.
+function searchSheet(sp) {
+  sheet('Search messages', (close) => {
+    const input = h('input', { class: 'field', type: 'search', placeholder: 'Search this space', autocomplete: 'off', enterkeyhint: 'search', autofocus: true, 'aria-label': 'Search messages' });
+    const results = h('div', { class: 'menu search-results', role: 'list' });
+    const hint = h('p', { class: 'sheet-note' });
+    const run = () => {
+      const q = input.value.trim().toLowerCase();
+      if (!q) {
+        results.replaceChildren();
+        hint.textContent = `Searches the last ${sp.history.length} messages in ${sp.info.name}.`;
+        return;
+      }
+      const found = sp.history.filter((m) => !m.deleted && m.text.toLowerCase().includes(q)).reverse().slice(0, 40);
+      hint.textContent = found.length ? `${found.length === 40 ? '40+' : found.length} found` : 'No messages match.';
+      results.replaceChildren(...found.map((m) => {
+        const at = m.text.toLowerCase().indexOf(q);
+        const from = Math.max(0, at - 24);
+        return h('button', {
+          class: 'result',
+          type: 'button',
+          role: 'listitem',
+          onclick: () => {
+            close();
+            setTimeout(() => jumpTo(m.id), 260);
+          },
+        }, h('span', { class: 'result-head' }, h('b', {}, m.from.name), h('span', {}, `${dayLabel(m.ts)} · ${clock(m.ts)}`)),
+        h('span', { class: 'result-text' }, from > 0 ? '…' : '', m.text.slice(from, at), h('mark', {}, m.text.slice(at, at + q.length)), m.text.slice(at + q.length, at + q.length + 80)));
+      }));
+    };
+    input.addEventListener('input', run);
+    run();
+    return h('div', { class: 'sheet-body' }, h('h3', { class: 'sheet-title' }, 'Search'), input, hint, results);
+  });
 }
 
 function outboxSheet(out) {
@@ -1070,12 +1543,23 @@ function homeView() {
   const listLabel = h('span');
   const heading = h('h1');
   const openLabel = h('span');
-  const modeSeg = seg('Where to chat', [['local', 'On this Wi-Fi'], ['online', 'Online']], S.mode, (v) => {
+  const modeSeg = seg('Where to chat', [['local', 'Host'], ['join', 'Join'], ['online', 'Online']], S.mode, (v) => {
     switchMode(v);
     modeSeg.set(S.mode); // a refused switch (no address yet) snaps back
   });
   const serverLine = h('button', { class: 'link server-link', type: 'button', onclick: () => openOnlineSheet() });
-  const modeRow = h('div', { class: 'mode-row', hidden: true }, modeSeg, serverLine);
+  // In a browser on the hosted site there's nothing to host, so "On this Wi-Fi" is a guide to joining one.
+  // On a Wi-Fi host's own page it's the other way round: you're on Wi-Fi, and "Online" leads back to the site.
+  const webSeg = seg('Where to chat', [['local', 'On this Wi-Fi'], ['online', 'Online']], 'online', (v) => {
+    const onHostPage = !S.home;
+    webSeg.set(onHostPage ? 'local' : 'online'); // it's a link, not a real switch: it never moves
+    if (onHostPage) {
+      if (v === 'online') goOnline();
+    } else if (v === 'local') wifiGuideSheet();
+  });
+  const joinLine = h('button', { class: 'link server-link', type: 'button', onclick: () => joinSheet() });
+  const notice = h('div', { class: 'notice', hidden: true });
+  const modeRow = h('div', { class: 'mode-row', hidden: true }, modeSeg, webSeg, serverLine, joinLine, notice);
   let railKey = '';
   let listKey = '';
   let listCodes = [];
@@ -1122,10 +1606,40 @@ function homeView() {
     backSlot.replaceChildren(...[homeLink()].filter(Boolean));
     heading.replaceChildren('What’s on', h('br'), online ? 'right now' : 'nearby');
     openLabel.textContent = online ? 'Open spaces' : 'Open nearby';
-    modeRow.hidden = !hostBridge();
+    // A browser either sits on the hosted site (guide to joining a Wi-Fi chat) or on a Wi-Fi host's page
+    // (a way back to the site). Wait until the server has said which, so the wrong one never flashes.
+    const web = !hostBridge() && S.infoKnown && (S.home || (!S.public && Boolean(DEFAULT_ONLINE_URL)));
+    modeRow.hidden = !hostBridge() && !web;
+    modeSeg.hidden = !hostBridge();
+    webSeg.hidden = !web;
+    if (web) webSeg.set(S.home ? 'online' : 'local');
     modeSeg.set(S.mode);
-    serverLine.hidden = S.mode !== 'online';
+    serverLine.hidden = !hostBridge() || S.mode !== 'online' || Boolean(DEFAULT_ONLINE_URL);
     serverLine.textContent = S.onlineUrl ? `${S.onlineUrl.replace(/^https?:\/\//, '')} · change` : 'Set the server address';
+
+    joinLine.hidden = !hostBridge() || S.mode !== 'join';
+    joinLine.textContent = S.joinUrl ? `${joinLabel()} · change` : '';
+    // What the person might want to do next: the host is gone, or another chat is on this Wi-Fi.
+    const near = S.nearby.filter((x) => x.url !== S.joinUrl);
+    const noticeKey = !hostBridge() ? '' : S.mode === 'join' && S.conn === 'offline' ? `gone|${S.joinUrl}` : S.mode === 'local' && near.length ? `near|${near[0].url}` : '';
+    if (notice.dataset.key !== noticeKey) {
+      notice.dataset.key = noticeKey;
+      notice.hidden = !noticeKey;
+      if (noticeKey.startsWith('gone')) {
+        notice.replaceChildren(
+          h('p', {}, `Can’t reach ${joinLabel()} right now.`),
+          h('div', { class: 'notice-actions' },
+            h('button', { class: 'btn ghost', type: 'button', onclick: () => joinSheet() }, 'Find a chat'),
+            h('button', { class: 'btn zap', type: 'button', onclick: () => switchMode('local') }, 'Host my own')));
+      } else if (noticeKey.startsWith('near')) {
+        const first = near[0];
+        notice.replaceChildren(
+          h('p', {}, `${first.name || first.url.replace(/^https?:\/\//, '')} is hosting a chat on this Wi-Fi.`),
+          h('div', { class: 'notice-actions' }, h('button', { class: 'btn zap', type: 'button', onclick: () => joinHost(first.url, first.name ?? '') }, 'Join it')));
+      } else {
+        notice.replaceChildren();
+      }
+    }
 
     if (hostBridge() && S.mode === 'local') {
       status.replaceChildren(h('button', {
@@ -1134,6 +1648,13 @@ function homeView() {
         onclick: () => openInvite(null, { hosting: true }),
         'aria-label': 'You are hosting. Show the QR code to invite people',
       }, h('span', { class: `dot ${S.conn}` }), S.conn === 'online' ? 'Hosting' : 'Starting…', icon('qr')));
+    } else if (hostBridge() && S.mode === 'join') {
+      status.replaceChildren(h('button', {
+        class: 'pill host-pill',
+        type: 'button',
+        onclick: () => openInvite(null),
+        'aria-label': `Joined ${joinLabel()}. Show the invite link`,
+      }, h('span', { class: `dot ${S.conn}` }), S.conn === 'online' ? 'Joined' : 'Connecting…', icon('qr')));
     } else if (hostBridge()) {
       status.replaceChildren(h('button', {
         class: 'pill host-pill',
@@ -1164,18 +1685,18 @@ function homeView() {
 
     // Your spaces: most recent activity first, then any waiting for approval.
     const mine = [...S.spaces.values()].sort((a, b) => (b.history.at(-1)?.ts ?? 0) - (a.history.at(-1)?.ts ?? 0));
-    const rk = JSON.stringify([mine.map((sp) => [sp.info.code, sp.info.name, S.unread.get(sp.info.code) ?? 0, onlineCount(sp) > 1]), [...S.waiting]]);
+    const rk = JSON.stringify([mine.map((sp) => [sp.info.code, sp.info.name, S.unread.get(sp.info.code) ?? 0, onlineCount(sp) > 1, S.mentioned.has(sp.info.code)]), [...S.waiting]]);
     if (rk !== railKey) {
       const animate = railKey === 'loading' || railKey === '';
       railKey = rk;
-      rail.replaceChildren(
+      fill(rail,
         ...mine.map((sp, i) => {
           const code = sp.info.code;
           const unread = S.unread.get(code) ?? 0;
           const o = orb(code, 64, onlineCount(sp) > 1 ? 'on' : '');
-          if (unread) o.append(h('span', { class: `badge${unread > (seenUnread.get(code) ?? 0) ? ' pop' : ''}` }, unread > 99 ? '99+' : unread));
+          if (unread) o.append(h('span', { class: `badge${S.mentioned.has(code) ? ' mention' : ''}${unread > (seenUnread.get(code) ?? 0) ? ' pop' : ''}`, 'aria-label': S.mentioned.has(code) ? 'You were mentioned' : null }, S.mentioned.has(code) ? '@' : unread > 99 ? '99+' : unread));
           seenUnread.set(code, unread);
-          return h('a', { class: `rail-item${animate ? ' rise' : ''}`, style: { '--i': i }, href: `#/s/${code}`, 'aria-label': `${sp.info.name}${unread ? `, ${unread} unread` : ''}` }, o, h('span', { class: 'rail-name' }, sp.info.name));
+          return h('a', { class: `rail-item${animate ? ' rise' : ''}`, style: { '--i': i }, href: `#/s/${code}`, 'aria-label': `${sp.info.name}${unread ? `, ${unread} unread` : ''}${S.mentioned.has(code) ? ', you were mentioned' : ''}` }, o, h('span', { class: 'rail-name' }, sp.info.name));
         }),
         ...[...S.waiting].map(([code, name]) =>
           h('a', { class: 'rail-item waiting', href: `#/s/${code}` }, orb(code, 64), h('span', { class: 'rail-name' }, name), h('span', { class: 'rail-sub' }, 'Waiting'))),
@@ -1228,7 +1749,9 @@ function chatView(r) {
   const thread = h('div', { class: 'thread', role: 'log', 'aria-label': 'Messages' });
   const scroller = h('div', { class: 'scroll' }, thread);
   const bottom = h('div', { class: 'bottom' });
-  const el = h('main', { class: 'screen chat' }, head, banners, scroller, bottom);
+  const typingEl = h('div', { class: 'typing-line', 'aria-live': 'polite' });
+  const el = h('main', { class: 'screen chat' }, head, banners, scroller, typingEl, bottom);
+  let typingKey = '';
 
   let bottomKey = '';
   let headKey = '';
@@ -1247,10 +1770,56 @@ function chatView(r) {
     stick = nearBottom();
   }, { passive: true });
 
+  // Swipe a message to the right to reply to it (the sheet's Reply does the same, for anyone who
+  // doesn't swipe). A direction lock keeps this from fighting with scrolling.
+  let swipe = null;
+  const ARM = 56;
+  thread.addEventListener('touchstart', (e) => {
+    const bubble = e.target.closest?.('.bubble:not(.gone):not(.pending)');
+    const row = bubble?.closest('[data-id]');
+    if (!bubble || !row || e.touches.length !== 1) return;
+    swipe = { bubble, row, x: e.touches[0].clientX, y: e.touches[0].clientY, dx: 0, lock: null, armed: false };
+  }, { passive: true });
+  thread.addEventListener('touchmove', (e) => {
+    if (!swipe) return;
+    const t = e.touches[0];
+    const dx = t.clientX - swipe.x;
+    const dy = t.clientY - swipe.y;
+    if (!swipe.lock && (Math.abs(dx) > 10 || Math.abs(dy) > 10)) swipe.lock = dx > 0 && Math.abs(dx) > Math.abs(dy) * 1.4 ? 'x' : 'y';
+    if (swipe.lock !== 'x') return;
+    e.preventDefault();
+    swipe.dx = Math.max(0, Math.min(dx, 84));
+    swipe.bubble.style.transition = 'none';
+    swipe.bubble.style.transform = `translateX(${swipe.dx * 0.8}px)`;
+    const armed = swipe.dx >= ARM;
+    if (armed !== swipe.armed) {
+      swipe.armed = armed;
+      swipe.bubble.classList.toggle('armed', armed);
+      if (armed) buzz();
+    }
+  }, { passive: false });
+  const endSwipe = () => {
+    if (!swipe) return;
+    const done = swipe;
+    swipe = null;
+    done.bubble.style.transition = '';
+    done.bubble.style.transform = '';
+    done.bubble.classList.remove('armed');
+    if (done.lock === 'x') {
+      swipedAt = Date.now();
+      const msg = S.spaces.get(code)?.history.find((m) => m.id === done.row.dataset.id);
+      const sp = S.spaces.get(code);
+      if (done.armed && msg && !msg.deleted && sp && (isMod(sp) || (sp.info.rules.post !== 'mods' && !sp.you.muted))) composers.get(code)?.reply(msg);
+    }
+  };
+  thread.addEventListener('touchend', endSwipe, { passive: true });
+  thread.addEventListener('touchcancel', endSwipe, { passive: true });
+
   function update() {
     const sp = S.spaces.get(code);
     if (!sp) return;
     S.unread.delete(code);
+    S.mentioned.delete(code);
     const online = onlineCount(sp);
 
     const hk = `${sp.info.name}|${online}|${sp.pending.length}`;
@@ -1259,12 +1828,13 @@ function chatView(r) {
       paintHead(sp, online);
     }
 
-    const pinnedMsg = sp.pinned && sp.history.find((m) => m.id === sp.pinned);
-    const bk = `${isMod(sp) ? sp.pending.length : 0}|${pinnedMsg?.id ?? ''}`;
+    const pins = (sp.pinned ?? []).map((id) => sp.history.find((m) => m.id === id)).filter(Boolean);
+    const bk = `${isMod(sp) ? sp.pending.length : 0}|${pins.map((m) => m.id).join(',')}|${pins.at(-1)?.text ?? ''}`;
     if (bk !== bannerKey) {
       bannerKey = bk;
-      paintBanners(sp, pinnedMsg);
+      paintBanners(sp, pins);
     }
+    paintTyping();
 
     const ids = [...sp.history.map((m) => m.id), ...[...S.outbox.values()].filter((o) => o.space === code).map((o) => o.id)];
     const fresh = new Set(first ? [] : ids.filter((id) => !known.has(id)));
@@ -1288,28 +1858,40 @@ function chatView(r) {
   }
 
   function paintHead(sp, online) {
-    head.replaceChildren(
+    fill(head,
       h('a', { class: 'round', href: '#/', 'aria-label': 'Back to spaces' }, icon('back')),
       orb(code, 42, online > 1 ? 'on' : ''),
       h('button', { class: 't', type: 'button', onclick: () => openInvite(sp), 'aria-label': `${sp.info.name}. Invite people` },
         h('h1', {}, sp.info.name),
         h('span', { class: 'sub' }, h('span', { class: 'dot online' }), `${online} here · `, h('span', { class: 'mono' }, code))),
+      h('button', { class: 'round', type: 'button', 'aria-label': 'Search messages', onclick: () => searchSheet(S.spaces.get(code) ?? sp) }, icon('search')),
       h('a', { class: 'round', href: `#/s/${code}/people`, 'aria-label': `People and settings${sp.pending.length ? `, ${sp.pending.length} waiting to join` : ''}` },
         icon('users'), sp.pending.length ? h('span', { class: 'mini-badge' }, sp.pending.length) : null),
     );
   }
 
-  function paintBanners(sp, pinnedMsg) {
-    banners.replaceChildren(
+  function paintTyping() {
+    const now = Date.now();
+    const who = [...(S.typing.get(code)?.values() ?? [])].filter((v) => v.until > now).map((v) => v.name);
+    const text = !who.length ? '' : who.length === 1 ? `${who[0]} is typing` : who.length === 2 ? `${who[0]} and ${who[1]} are typing` : `${who.length} people are typing`;
+    if (text === typingKey) return;
+    typingKey = text;
+    typingEl.replaceChildren(...(text ? [h('span', { class: 'dots', 'aria-hidden': 'true' }, h('i'), h('i'), h('i')), text] : []));
+  }
+
+  function paintBanners(sp, pins) {
+    const last = pins.at(-1);
+    fill(banners,
       ...(isMod(sp) && sp.pending.length
         ? [h('a', { class: 'banner action', href: `#/s/${code}/people` }, icon('ask'), h('span', {}, `${plural(sp.pending.length, 'person', 'people')} waiting to join`), h('b', {}, 'Review'))]
         : []),
-      ...(pinnedMsg
+      ...(last
         ? [h('button', {
           class: 'banner pin',
           type: 'button',
-          onclick: () => thread.querySelector(`[data-id="${CSS.escape(pinnedMsg.id)}"]`)?.scrollIntoView({ block: 'center', behavior: 'smooth' }),
-        }, icon('pin'), h('span', { class: 'clip' }, h('b', {}, 'Pinned'), ` · ${pinnedMsg.text}`))]
+          'aria-label': pins.length > 1 ? `${pins.length} pinned messages. Show them` : 'Pinned message. Jump to it',
+          onclick: () => (pins.length > 1 ? pinnedSheet(S.spaces.get(code) ?? sp) : jumpTo(last.id)),
+        }, icon('pin'), h('span', { class: 'clip' }, h('b', {}, pins.length > 1 ? `Pinned · ${pins.length}` : 'Pinned'), ` · ${last.text}`), pins.length > 1 && icon('chev'))]
         : []),
     );
   }
@@ -1342,7 +1924,7 @@ function renderThread(sp, code, fresh, cache) {
   const me = S.me?.uid;
   const items = [
     ...sp.history,
-    ...[...S.outbox.values()].filter((o) => o.space === code).map((o) => ({ id: o.id, from: { uid: me, name: S.name }, text: o.text, ts: o.at, local: o })),
+    ...[...S.outbox.values()].filter((o) => o.space === code).map((o) => ({ id: o.id, from: { uid: me, name: S.name }, text: o.text, ts: o.at, local: o, replyTo: o.quote, fwd: o.fwd })),
   ];
   if (!items.length) {
     cache.clear();
@@ -1389,34 +1971,116 @@ function renderThread(sp, code, fresh, cache) {
       prev = null;
     }
     const cont = Boolean(prev && prev.from.uid === m.from.uid && m.ts - prev.ts < 5 * 60 * 1000);
-    const pinned = sp.pinned === m.id;
-    const cls = (base) => `${base}${cont ? ' cont' : ''}${pinned ? ' is-pinned' : ''}`;
+    const pinned = (sp.pinned ?? []).includes(m.id);
+    const aimed = Boolean(m.mentions?.includes(me)); // names you
+    const cls = (base) => `${base}${cont ? ' cont' : ''}${pinned ? ' is-pinned' : ''}${aimed ? ' aimed' : ''}`;
 
-    if (m.from.uid === me) {
+    const sig = [m.text, m.ts, cont, pinned, m.edited ?? 0, m.deleted ?? '', m.replyTo ? [m.replyTo.name, m.replyTo.text] : '', m.react ? JSON.stringify(m.react) : '', me, m.fwd?.name ?? '', m.mentions ? m.mentions.map((u) => sp.members.find((x) => x.uid === u)?.name).join('|') : ''];
+
+    if (m.deleted) {
+      // A deleted message stays as a quiet marker so replies to it and the flow still make sense.
+      const who = m.from.uid === me;
+      put(m.id, JSON.stringify(['gone', ...sig, who]), cls(who ? 'mine' : 'm'), () => [
+        !who && avatar(m.from.name, m.from.uid),
+        h('div', { class: 'bubble gone' }, h('span', { class: 'tx' }, m.deleted === 'mod' ? 'Removed by a moderator' : 'This message was deleted'), h('span', { class: 'time' }, clock(m.ts))),
+      ]);
+    } else if (m.from.uid === me) {
       const showStatus = Boolean(m.local) || i === lastMine;
       const statusKey = !showStatus ? '' : m.local ? `${m.local.state}|${m.local.reason}|${S.conn}` : `${sp.info.rules.acks}|${(m.seenBy ?? []).join(',')}|${m.seenCount ?? 0}`;
-      put(m.id, JSON.stringify(['me', m.text, m.ts, cont, pinned, Boolean(m.local), statusKey]), cls('mine'), () => [
+      put(m.id, JSON.stringify(['me', ...sig, Boolean(m.local), statusKey]), cls('mine'), () => [
         h('button', {
           class: `bubble${m.local?.state === 'failed' ? ' failed' : ''}${m.local ? ' pending' : ''}`,
           type: 'button',
-          onclick: () => (m.local ? m.local.state === 'failed' && outboxSheet(m.local) : messageSheet(live(), m)),
-        }, h('span', { class: 'tx' }, m.text), !m.local && h('span', { class: 'time' }, clock(m.ts))),
+          onclick: () => (m.local ? m.local.state === 'failed' && outboxSheet(m.local) : tapBubble(() => messageSheet(live(), m))),
+        }, fwdLabel(m), quoteBlock(m), h('span', { class: 'tx' }, messageText(sp, m)), !m.local && h('span', { class: 'time' }, `${m.edited ? 'edited · ' : ''}${clock(m.ts)}`)),
+        !m.local && reactionRow(code, m),
         showStatus && mineStatus(sp, m),
       ]);
     } else {
-      put(m.id, JSON.stringify(['them', m.text, m.ts, cont, pinned, m.from.name, m.from.role]), cls('m'), () => [
+      put(m.id, JSON.stringify(['them', ...sig, m.from.name, m.from.role]), cls('m'), () => [
         avatar(m.from.name, m.from.uid),
-        h('button', { class: 'bubble', type: 'button', onclick: () => messageSheet(live(), m) },
+        h('button', { class: 'bubble', type: 'button', onclick: () => tapBubble(() => messageSheet(live(), m)) },
           !cont && h('span', { class: 'n', style: { '--hue': hue(m.from.uid) } }, m.from.name,
             m.from.role !== 'member' && h('span', { class: 'role' }, m.from.role === 'owner' ? 'Owner' : 'Mod')),
-          h('span', { class: 'tx' }, m.text),
-          h('span', { class: 'time' }, clock(m.ts))),
+          fwdLabel(m),
+          quoteBlock(m),
+          h('span', { class: 'tx' }, messageText(sp, m)),
+          h('span', { class: 'time' }, `${m.edited ? 'edited · ' : ''}${clock(m.ts)}`)),
+        reactionRow(code, m),
       ]);
     }
     prev = m;
   });
   for (const key of cache.keys()) if (!used.has(key)) cache.delete(key);
   return out;
+}
+
+// The words of a message, with @Name highlighted for the people it mentions (and yours stronger).
+function messageText(sp, m) {
+  const names = (m.mentions ?? []).map((uid) => ({ uid, name: sp.members.find((x) => x.uid === uid)?.name })).filter((x) => x.name);
+  if (!names.length) return m.text;
+  const esc = (t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const re = new RegExp(`@(${names.map((x) => esc(x.name)).sort((a, b) => b.length - a.length).join('|')})(?![\\p{L}\\p{N}_])`, 'giu');
+  const out = [];
+  let last = 0;
+  for (const hit of m.text.matchAll(re)) {
+    if (hit.index > last) out.push(m.text.slice(last, hit.index));
+    const who = names.find((x) => x.name.toLowerCase() === hit[1].toLowerCase());
+    out.push(h('span', { class: `mention${who?.uid === S.me?.uid ? ' me' : ''}` }, hit[0]));
+    last = hit.index + hit[0].length;
+  }
+  if (last < m.text.length) out.push(m.text.slice(last));
+  return out;
+}
+
+// "Forwarded from Ben" above a forwarded message.
+const fwdLabel = (m) => (m.fwd ? h('span', { class: 'fwd' }, icon('fwd'), `Forwarded from ${m.fwd.name}`) : null);
+
+// The quoted message at the top of a reply. Tapping it scrolls to the original.
+function quoteBlock(m) {
+  const q = m.replyTo;
+  if (!q) return null;
+  return h('span', {
+    class: 'qt',
+    role: 'link',
+    tabindex: '0',
+    style: { '--hue': hue(q.uid) },
+    'aria-label': `In reply to ${q.name}: ${q.text || 'a deleted message'}. Jump to it`,
+    onclick: (e) => {
+      e.stopPropagation();
+      jumpTo(q.id);
+    },
+    onkeydown: (e) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        e.stopPropagation();
+        jumpTo(q.id);
+      }
+    },
+  }, h('b', {}, q.name), h('span', { class: q.text ? 'qx' : 'qx gone' }, q.text || 'Message deleted'));
+}
+
+// Reaction chips under a bubble: emoji and count; yours is highlighted, tap to add or remove.
+function reactionRow(code, m) {
+  const entries = Object.entries(m.react ?? {}).filter(([, who]) => who.length);
+  if (!entries.length) return null;
+  const me = S.me?.uid;
+  return h('div', { class: 'reacts' }, entries.map(([emoji, who]) => {
+    const mine = who.includes(me);
+    return h('button', {
+      class: `react${mine ? ' mine' : ''}`,
+      type: 'button',
+      'aria-pressed': mine ? 'true' : 'false',
+      'aria-label': `${emoji} ${who.length}${mine ? ', including you. Tap to remove' : '. Tap to add yours'}`,
+      onclick: () => reactTo(code, m.id, emoji),
+    }, h('span', {}, emoji), h('span', { class: 'n' }, who.length));
+  }));
+}
+
+// A tap that ends a swipe must not also open the message sheet.
+let swipedAt = 0;
+function tapBubble(open) {
+  if (Date.now() - swipedAt > 350) open();
 }
 
 function mineStatus(sp, m) {
@@ -1439,7 +2103,7 @@ function mineStatus(sp, m) {
 function markSeen(sp, code) {
   if (!sp.info.rules.acks || document.visibilityState !== 'visible' || S.conn !== 'online') return;
   const ids = sp.history
-    .filter((m) => m.from.uid !== S.me?.uid && !S.seenSent.has(`${code}:${m.id}`))
+    .filter((m) => !m.deleted && m.from.uid !== S.me?.uid && !S.seenSent.has(`${code}:${m.id}`))
     .slice(-50)
     .map((m) => m.id);
   if (!ids.length) return;
@@ -1453,7 +2117,7 @@ function buildBottom(sp, code, mode, onSent = () => {}) {
 
   const rules = sp.info.rules;
   const ta = h('textarea', { class: 'field', rows: 1, placeholder: `Message ${sp.info.name}`, 'aria-label': `Message ${sp.info.name}`, maxlength: rules.maxLen, enterkeyhint: 'send' });
-  ta.value = S.drafts.get(code) ?? '';
+  ta.value = S.editing.get(code)?.text ?? S.drafts.get(code) ?? '';
   // preventDefault on pointerdown keeps focus in the textarea, so the keyboard stays open.
   const sendBtn = h('button', { class: 'send', type: 'submit', onpointerdown: (e) => e.preventDefault() });
   const counter = h('span', { class: 'counter', 'aria-live': 'polite' });
@@ -1466,19 +2130,112 @@ function buildBottom(sp, code, mode, onSent = () => {}) {
   const refresh = () => {
     const wait = slowWait(sp, code);
     const secs = Math.ceil(wait / 1000);
-    sendBtn.disabled = !ta.value.trim() || wait > 0;
-    sendBtn.replaceChildren(wait > 0 ? h('span', { class: 'secs' }, secs) : icon('send'));
-    sendBtn.setAttribute('aria-label', wait > 0 ? `You can send in ${secs} seconds` : 'Send');
+    const editing = S.editing.has(code);
+    const blocked = wait > 0 && !editing; // slow mode limits new messages, not fixing a typo
+    sendBtn.disabled = !ta.value.trim() || blocked;
+    sendBtn.replaceChildren(blocked ? h('span', { class: 'secs' }, secs) : icon(editing ? 'check' : 'send'));
+    sendBtn.setAttribute('aria-label', blocked ? `You can send in ${secs} seconds` : editing ? 'Save the edit' : 'Send');
+    paintContext();
     const left = rules.maxLen - ta.value.length;
     counter.textContent = left <= 30 ? `${left}` : '';
     counter.className = `counter${left <= 0 ? ' over' : ''}`;
   };
+  // Tell the others you're typing (at most every 3 seconds, and never while editing).
+  const notifyTyping = () => {
+    if (!ta.value.trim() || S.editing.has(code) || S.conn !== 'online') return;
+    const now = Date.now();
+    if (now - (typedAt.get(code) ?? 0) < 3000) return;
+    typedAt.set(code, now);
+    net.send({ t: 'typing', space: code });
+  };
+
+  // After an "@", suggest people in the space whose names start with what you've typed.
+  const mentionBar = h('div', { class: 'mention-bar', role: 'listbox', 'aria-label': 'People to mention', hidden: true });
+  const paintMentions = () => {
+    const caret = ta.selectionStart ?? ta.value.length;
+    const at = ta.value.slice(0, caret).match(/(^|\s)@([^\s@]{0,24})$/u);
+    const partial = at?.[2].toLowerCase() ?? '';
+    const live = S.spaces.get(code) ?? sp;
+    const options = at ? live.members.filter((x) => x.uid !== S.me?.uid && x.name.toLowerCase().startsWith(partial)).slice(0, 6) : [];
+    mentionBar.hidden = !options.length;
+    mentionBar.replaceChildren(...options.map((x) => h('button', {
+      class: 'mention-opt',
+      type: 'button',
+      role: 'option',
+      onpointerdown: (e) => e.preventDefault(),
+      onclick: () => {
+        const start = caret - at[2].length - 1;
+        ta.value = `${ta.value.slice(0, start)}@${x.name} ${ta.value.slice(caret)}`;
+        const pos = start + x.name.length + 2;
+        ta.setSelectionRange(pos, pos);
+        ta.dispatchEvent(new Event('input'));
+        ta.focus({ preventScroll: true });
+      },
+    }, avatar(x.name, x.uid), h('span', {}, x.name))));
+  };
+
+  const ctxBar = h('div', { class: 'ctx-bar', hidden: true });
+  let ctxKey = '';
+  function paintContext() {
+    const ed = S.editing.get(code);
+    const re = S.replying.get(code);
+    const key = ed ? `e|${ed.id}` : re ? `r|${re.id}|${re.text}` : '';
+    if (key === ctxKey) return;
+    ctxKey = key;
+    ctxBar.hidden = !key;
+    if (!key) return ctxBar.replaceChildren();
+    fill(ctxBar,
+      icon(ed ? 'edit' : 'reply'),
+      h('span', { class: 'ctx-text' }, h('b', {}, ed ? 'Editing your message' : `Replying to ${re.name}`), h('span', { class: 'clip' }, ed ? ed.text : re.text || 'Message deleted')),
+      h('button', { class: 'round', type: 'button', 'aria-label': ed ? 'Cancel editing' : 'Cancel reply', onpointerdown: (e) => e.preventDefault(), onclick: cancelContext }, icon('x')),
+    );
+  }
+  // Ends a reply or an edit and puts the draft you were writing back.
+  function cancelContext() {
+    S.editing.delete(code);
+    S.replying.delete(code);
+    ta.value = S.drafts.get(code) ?? '';
+    grow();
+    refresh();
+  }
+  composers.set(code, {
+    reply(m) {
+      if (S.editing.delete(code)) ta.value = S.drafts.get(code) ?? ''; // leaving an edit restores your draft
+      S.replying.set(code, quoteOf(m));
+      grow();
+      refresh();
+      ta.focus({ preventScroll: true });
+    },
+    edit(m) {
+      S.replying.delete(code);
+      S.editing.set(code, { id: m.id, text: m.text });
+      ta.value = m.text;
+      grow();
+      refresh();
+      ta.focus({ preventScroll: true });
+    },
+    cancel: cancelContext,
+  });
+
   const submit = () => {
+    const editing = S.editing.get(code);
+    if (editing) {
+      const text = clean(ta.value, rules.maxLen);
+      if (!text) return;
+      if (text !== editing.text) {
+        if (!requireOnline()) return;
+        net.send({ t: 'msg.edit', space: code, id: editing.id, text });
+      }
+      tap();
+      return cancelContext();
+    }
     if (slowWait(sp, code) > 0 || !ta.value.trim()) return;
     sendText(code, ta.value);
     ta.value = '';
     S.drafts.delete(code);
+    typedAt.delete(code);
     grow();
+    paintMentions();
     refresh();
     tap();
     onSent();
@@ -1487,13 +2244,19 @@ function buildBottom(sp, code, mode, onSent = () => {}) {
     if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
       e.preventDefault();
       submit();
+    } else if (e.key === 'Escape' && (S.editing.has(code) || S.replying.has(code))) {
+      cancelContext();
     }
   });
   ta.addEventListener('input', () => {
-    S.drafts.set(code, ta.value);
+    if (!S.editing.has(code)) S.drafts.set(code, ta.value); // an edit is not a draft
+    notifyTyping();
+    paintMentions();
     grow();
     refresh();
   });
+  ta.addEventListener('click', paintMentions);
+  ta.addEventListener('keyup', (e) => (e.key.startsWith('Arrow') ? paintMentions() : null));
   requestAnimationFrame(grow);
 
   const quick = rules.quick.length
@@ -1503,6 +2266,7 @@ function buildBottom(sp, code, mode, onSent = () => {}) {
       onclick: () => {
         const wait = slowWait(sp, code);
         if (wait > 0) return toast(`Slow mode: you can send in ${Math.ceil(wait / 1000)} s.`);
+        if (S.editing.has(code)) return toast('Finish or cancel your edit first.');
         sendText(code, q);
         refresh();
         tap();
@@ -1519,7 +2283,7 @@ function buildBottom(sp, code, mode, onSent = () => {}) {
     },
   }, h('div', { class: 'field-wrap' }, ta, counter), sendBtn);
 
-  return { nodes: [slowNote, quick, form].filter(Boolean), refresh };
+  return { nodes: [slowNote, quick, ctxBar, mentionBar, form].filter(Boolean), refresh };
 }
 
 function waitingView(code) {
@@ -1546,7 +2310,7 @@ function outsideView(code) {
     const k = JSON.stringify([listed, S.conn]);
     if (k === key) return;
     key = k;
-    body.replaceChildren(
+    fill(body,
       orb(code, 96),
       h('h1', {}, listed ? listed.name : `Space ${code}`),
       h('p', { class: 'lede' }, listed?.description || (S.conn === 'online' ? 'You’re not in this space yet.' : 'Connecting…')),
@@ -1587,7 +2351,7 @@ function peopleView(r) {
     };
     const group = (title, list) => list.length > 0 && h('section', { class: 'group' }, h('h2', { class: 'label' }, h('span', {}, title), h('span', {}, String(list.length))), h('div', { class: 'list' }, sorted(list).map(row)));
 
-    body.replaceChildren(
+    fill(body,
       h('div', { class: 'space-id' }, orb(code, 56), h('div', {}, h('h2', {}, sp.info.name), h('p', {}, `${plural(sp.members.length, 'member')} · ${onlineCount(sp)} here now`))),
       mod && sp.pending.length > 0 && h('section', { class: 'group' },
         h('h2', { class: 'label' }, h('span', {}, 'Waiting to join'), h('span', {}, String(sp.pending.length))),
@@ -1911,9 +2675,10 @@ setupPullToRefresh();
 fetch('/api/info', { cache: 'no-store' })
   .then((r) => r.json())
   .then((info) => {
-    if (info?.public || info?.home) {
+    if (info && typeof info === 'object') {
       S.public = Boolean(info.public);
       S.home = Boolean(info.home);
+      S.infoKnown = true;
       schedule();
     }
   })
@@ -1921,3 +2686,10 @@ fetch('/api/info', { cache: 'no-store' })
 
 if (S.name) net.connect();
 render();
+
+// Look for a host on the Wi-Fi now, and again a little later (a host may only just have started).
+if (hostBridge()?.discover) {
+  autoConnect(true);
+  setTimeout(() => autoConnect(false), 8000);
+  setTimeout(() => autoConnect(false), 30000);
+}

@@ -10,6 +10,8 @@ const QR_OPTIONS = { margin: 1, color: { dark: '#0e0c14', light: '#ffffff' } };
 
 export class FrequencyRoom {
   constructor(ctx, env) {
+    this.ctx = ctx;
+    this.build = env.BUILD ?? null;
     this.room = new Room(ctx.storage, {
       maxPerIp: Number(env.MAX_PER_IP) || 30,
       hubOptions: { limits: env.MAX_SPACES ? { maxSpaces: Number(env.MAX_SPACES) } : {} },
@@ -20,6 +22,15 @@ export class FrequencyRoom {
   }
 
   async fetch(request) {
+    // A Durable Object keeps running its old code for as long as anyone is connected to it. Each
+    // deploy is stamped (see `cf:deploy`) and the Worker passes the stamp along: an object that finds
+    // it is out of date saves what it has and restarts, so the new code takes over right away.
+    // People reconnect on their own.
+    const wanted = request.headers.get('X-Build');
+    if (wanted && this.build && wanted !== this.build) {
+      await this.room.save();
+      this.ctx.abort('New version deployed');
+    }
     if (new URL(request.url).pathname === '/healthz') return Response.json({ ok: true, ...this.room.stats() });
     if (request.headers.get('Upgrade') !== 'websocket') return new Response('Expected a WebSocket.', { status: 426 });
     const { 0: client, 1: server } = new WebSocketPair();
@@ -38,10 +49,20 @@ const SECURITY = { 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-r
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
-    const room = () => env.ROOM.get(env.ROOM.idFromName('main'));
+    const room = async () => {
+      const stub = env.ROOM.get(env.ROOM.idFromName('main'));
+      const stamped = new Request(request);
+      if (env.BUILD) stamped.headers.set('X-Build', env.BUILD);
+      try {
+        return await stub.fetch(stamped);
+      } catch {
+        // The object was out of date and restarted itself; the new one answers this time.
+        return stub.fetch(stamped);
+      }
+    };
 
-    if (url.pathname === '/ws') return room().fetch(request);
-    if (url.pathname === '/healthz') return room().fetch(request);
+    if (url.pathname === '/ws') return room();
+    if (url.pathname === '/healthz') return room();
     // There is no Wi-Fi address on a public server; the app uses its web address instead.
     if (url.pathname === '/api/info') return Response.json({ url: null, urls: [], public: true, home: true }, { headers: SECURITY });
     if (url.pathname === '/qr.svg') {

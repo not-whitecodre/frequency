@@ -51,6 +51,11 @@ class FrequencyServer(private val context: Context, private val chat: Engine, va
       if (!value) for (s in open.toList()) if (!isLocal(s)) runCatching { s.close() }
     }
 
+  /** The name the owner gave the phone ("Drake's phone"), or its model when it has none. */
+  private fun deviceName(): String =
+    runCatching { android.provider.Settings.Global.getString(context.contentResolver, "device_name") }.getOrNull()?.takeIf { it.isNotBlank() }
+      ?: android.os.Build.MODEL
+
   private fun isLocal(socket: Socket) = socket.inetAddress?.isLoopbackAddress == true
 
   fun start() {
@@ -167,7 +172,11 @@ class FrequencyServer(private val context: Context, private val chat: Engine, va
   private fun route(out: OutputStream, request: Request, keepAlive: Boolean) {
     val head = request.method == "HEAD"
     when (request.path) {
-      "/healthz" -> respond(out, 200, "application/json; charset=utf-8", chat.stats().toByteArray(), keepAlive, head)
+      "/healthz" -> {
+        // The phone's model lets other phones show "Redmi 14C" instead of an address when they find this host.
+        val stats = runCatching { JSONObject(chat.stats()).put("host", deviceName()).toString() }.getOrDefault(chat.stats())
+        respond(out, 200, "application/json; charset=utf-8", stats.toByteArray(), keepAlive, head)
+      }
       "/api/info" -> {
         val url = Network.url(port)
         val body = JSONObject().put("url", url ?: JSONObject.NULL).put("urls", JSONArray(listOfNotNull(url))).put("public", false)
@@ -196,7 +205,8 @@ class FrequencyServer(private val context: Context, private val chat: Engine, va
   }
 
   private fun serveAsset(out: OutputStream, rawPath: String, keepAlive: Boolean, head: Boolean) {
-    val path = (if (rawPath == "/") "/index.html" else rawPath).removePrefix("/")
+    // The chat is at / here, and also at /app/ (the address online links and the installed web app use).
+    val path = (if (rawPath == "/" || rawPath == "/app" || rawPath == "/app/") "/index.html" else rawPath).removePrefix("/")
     if (path.contains("..") || path.contains('\\') || path.contains('\u0000')) {
       return respond(out, 404, "text/plain", "Not found".toByteArray(), keepAlive, head)
     }

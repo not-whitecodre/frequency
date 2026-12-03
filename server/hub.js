@@ -14,18 +14,30 @@
 //   space.leave   { space }
 //   space.update  { space, name?, description?, rules?, pin? }      owner
 //   space.delete  { space }                                        owner
-//   msg.send      { space, id, text }
+//   msg.send      { space, id, text, replyTo?, fwd? }              replyTo: id of a message in the space; fwd: { name } of the original author
+//   msg.edit      { space, id, text }                              own messages only
+//   msg.delete    { space, id }                                    own message, or any (moderator+)
+//   msg.react     { space, id, emoji }                             one reaction each; same emoji again removes it
 //   msg.seen      { space, ids: [id] }
 //   join.approve  { space, uid } / join.deny { space, uid }        moderator+
 //   mod.mute      { space, uid, ms? }  (ms: 0 unmutes)             moderator+
 //   mod.kick      { space, uid, ban? }                             moderator+
 //   mod.role      { space, uid, role: 'moderator' | 'member' }     owner
-//   mod.pin       { space, id | null }                             moderator+
+//   mod.pin       { space, id, on? } | { space, id: null }         moderator+; up to 5 pinned; on:false unpins one, id:null unpins all
+//   typing        { space }                                        "I'm typing", not saved
 //   mod.remove    { space, id }                                    moderator+
 //
 // Server -> client
 //   ready, spaces, joined, join.pending, join.request, left, kicked, closed,
-//   members, msg, ack, receipts, pinned, removed, rules, error
+//   members, msg, ack, receipts, pinned, edited, deleted, reacted, typing, rules, error
+//
+// A message is { id, space, from, text, quick, ts } plus, when they apply:
+//   replyTo  { id, uid, name, text }   a short copy of the message it answers
+//   edited   timestamp of the last edit
+//   deleted  'author' | 'mod'          a deleted message stays as an empty marker, so replies still make sense
+//   react    { emoji: [uid, ...] }
+//   fwd      { name }                  forwarded from someone (the original author's name)
+//   mentions [uid, ...]                people named with @Name in the text
 
 // Engine-neutral on purpose: no Node imports. The same file runs on the Node server
 // and inside QuickJS in the Android host app. Randomness is injected (`random`).
@@ -41,6 +53,8 @@ const webRandom = {
 };
 
 export const ROLES = ['member', 'moderator', 'owner'];
+// The reactions people can use. The client shows the same list.
+export const REACTIONS = ['👍', '❤️', '😂', '😮', '😢', '🙏'];
 const RANK = { member: 0, moderator: 1, owner: 2 };
 export const JOIN_MODES = ['open', 'pin', 'approval'];
 export const POST_MODES = ['everyone', 'mods'];
@@ -64,6 +78,8 @@ const LIMITS = {
   maxMembers: 300,
   maxPending: 50,
   historyLimit: 200,
+  maxPins: 5,
+  quoteLen: 120, //       how much of a replied-to message is copied into the reply
   maxQuick: 12,
   maxQuickLen: 40,
   maxMuteMs: 24 * 60 * 60 * 1000,
@@ -172,7 +188,7 @@ export class Hub {
   handle(conn, raw) {
     this.#type = '';
     this.#dispatch(conn, raw);
-    if (this.#type && this.#type !== 'space.list') this.dirty = true;
+    if (this.#type && this.#type !== 'space.list' && this.#type !== 'typing') this.dirty = true;
   }
 
   #dispatch(conn, raw) {
@@ -210,6 +226,14 @@ export class Hub {
         return this.#send(conn, user, data);
       case 'msg.seen':
         return this.#seen(conn, user, data);
+      case 'typing':
+        return this.#typing(conn, user, data);
+      case 'msg.edit':
+        return this.#editMsg(conn, user, data);
+      case 'msg.delete':
+        return this.#deleteMsg(conn, user, data);
+      case 'msg.react':
+        return this.#reactMsg(conn, user, data);
       case 'join.approve':
       case 'join.deny':
         return this.#decide(conn, user, data);
@@ -222,7 +246,7 @@ export class Hub {
       case 'mod.pin':
         return this.#pin(conn, user, data);
       case 'mod.remove':
-        return this.#remove(conn, user, data);
+        return this.#deleteMsg(conn, user, data);
       default:
         return this.#err(conn, 'unknown_type', { ref: data.t });
     }
@@ -333,17 +357,36 @@ export class Hub {
       const byId = new Map();
       for (const msg of Array.isArray(raw.history) ? raw.history : []) {
         const id = str(msg?.id, 64);
-        const text = str(msg?.text, 1000);
+        const deleted = msg?.deleted === 'author' || msg?.deleted === 'mod' ? msg.deleted : null;
+        const text = deleted ? '' : str(msg?.text, 1000);
         const from = msg?.from;
-        if (!id || !text || byId.has(id) || typeof from?.uid !== 'string' || !Number.isFinite(msg.ts)) continue;
+        if (!id || (!text && !deleted) || byId.has(id) || typeof from?.uid !== 'string' || !Number.isFinite(msg.ts)) continue;
         const clean = {
           id,
           space: code,
           from: { uid: str(from.uid, 16), name: str(from.name, this.limits.maxName), role: from.role in RANK ? from.role : 'member' },
           text,
-          quick: Boolean(msg.quick),
+          quick: Boolean(msg.quick) && !deleted,
           ts: msg.ts,
         };
+        if (deleted) clean.deleted = deleted;
+        if (!deleted && msg.fwd && typeof msg.fwd.name === 'string' && msg.fwd.name) clean.fwd = { name: str(msg.fwd.name, this.limits.maxName) };
+        if (!deleted && Array.isArray(msg.mentions)) {
+          const who = [...new Set(msg.mentions.filter((u) => typeof u === 'string').map((u) => str(u, 16)))].slice(0, 20);
+          if (who.length) clean.mentions = who;
+        }
+        if (!deleted && Number.isFinite(msg.edited)) clean.edited = msg.edited;
+        if (!deleted && msg.replyTo && typeof msg.replyTo.id === 'string' && typeof msg.replyTo.uid === 'string') {
+          clean.replyTo = { id: str(msg.replyTo.id, 64), uid: str(msg.replyTo.uid, 16), name: str(msg.replyTo.name, this.limits.maxName), text: str(msg.replyTo.text, this.limits.quoteLen) };
+        }
+        if (!deleted && msg.react && typeof msg.react === 'object') {
+          const react = {};
+          for (const emoji of REACTIONS) {
+            const who = Array.isArray(msg.react[emoji]) ? [...new Set(msg.react[emoji].filter((u) => typeof u === 'string').map((u) => str(u, 16)))] : [];
+            if (who.length) react[emoji] = who;
+          }
+          if (Object.keys(react).length) clean.react = react;
+        }
         history.push(clean);
         byId.set(id, clean);
       }
@@ -370,7 +413,7 @@ export class Hub {
         history,
         byId,
         seen,
-        pinned: byId.has(raw.pinned) ? raw.pinned : null,
+        pinned: [...new Set([].concat(raw.pinned ?? []))].filter((id) => byId.has(id) && !byId.get(id).deleted).slice(0, this.limits.maxPins),
         createdAt: Number(raw.createdAt) || t,
         touchedAt: Number(raw.touchedAt) || t,
       };
@@ -465,7 +508,7 @@ export class Hub {
       history: [],
       byId: new Map(),
       seen: new Map(), // msg id -> Map(uid -> name)
-      pinned: null,
+      pinned: [],
       createdAt: this.now(),
       touchedAt: this.now(),
     };
@@ -588,6 +631,17 @@ export class Hub {
       quick: space.rules.quick.includes(text),
       ts: t,
     };
+    const mentions = this.#mentionsIn(space, text, user.uid);
+    if (mentions.length) msg.mentions = mentions;
+    // A forwarded message keeps the name of whoever wrote it.
+    if (d.fwd && typeof d.fwd === 'object') {
+      const name = cleanText(d.fwd.name, this.limits.maxName);
+      if (name) msg.fwd = { name };
+    }
+    // A reply carries a short copy of what it answers. If that message is gone by now, it just
+    // goes out as an ordinary message rather than failing.
+    const quoted = d.replyTo == null ? null : space.byId.get(cleanText(d.replyTo, 64));
+    if (quoted && !quoted.deleted) msg.replyTo = { id: quoted.id, uid: quoted.from.uid, name: quoted.from.name, text: quoted.text.slice(0, this.limits.quoteLen) };
     member.lastPostAt = t;
     space.touchedAt = t;
     space.history.push(msg);
@@ -596,7 +650,7 @@ export class Hub {
       const old = space.history.shift();
       space.byId.delete(old.id);
       space.seen.delete(old.id);
-      if (space.pinned === old.id) space.pinned = null;
+      space.pinned = space.pinned.filter((x) => x !== old.id);
     }
     conn.send({ t: 'ack', space: space.code, id, ts: t });
     this.#broadcast(space, { t: 'msg', msg }, conn);
@@ -612,7 +666,7 @@ export class Hub {
     for (const raw of d.ids.slice(0, 50)) {
       const id = cleanText(raw, 64);
       const msg = space.byId.get(id);
-      if (!msg || msg.from.uid === user.uid) continue;
+      if (!msg || msg.deleted || msg.from.uid === user.uid) continue;
       let seen = space.seen.get(id);
       if (!seen) space.seen.set(id, (seen = new Map()));
       if (seen.has(user.uid)) continue;
@@ -674,28 +728,142 @@ export class Hub {
     this.#presence(ctx.space);
   }
 
+  // A short list of pinned messages, newest last. { id } pins, { id, on: false } unpins that one,
+  // and { id: null } clears them all.
   #pin(conn, user, d) {
     const ctx = this.#ctx(conn, user, d, 'moderator');
     if (!ctx) return;
     const { space } = ctx;
     const id = d.id == null ? null : cleanText(d.id, 64);
-    if (id !== null && !space.byId.has(id)) return this.#err(conn, 'unknown_message', { space: space.code });
-    space.pinned = id;
-    this.#broadcast(space, { t: 'pinned', space: space.code, id });
+    if (id === null) {
+      space.pinned = [];
+    } else {
+      const msg = space.byId.get(id);
+      if (!msg || msg.deleted) return this.#err(conn, 'unknown_message', { space: space.code });
+      const has = space.pinned.includes(id);
+      if (d.on === false) {
+        space.pinned = space.pinned.filter((x) => x !== id);
+      } else if (!has) {
+        if (space.pinned.length >= this.limits.maxPins) return this.#err(conn, 'too_many_pins', { space: space.code });
+        space.pinned = [...space.pinned, id];
+      }
+    }
+    this.#broadcast(space, { t: 'pinned', space: space.code, ids: [...space.pinned] });
   }
 
-  #remove(conn, user, d) {
-    const ctx = this.#ctx(conn, user, d, 'moderator');
+  // "Ada is typing...". Not saved, and limited so it can't flood a space.
+  #typing(conn, user, d) {
+    const ctx = this.#ctx(conn, user, d, 'member');
     if (!ctx) return;
-    const { space } = ctx;
+    const { space, member } = ctx;
+    if (RANK[member.role] < RANK.moderator && (space.rules.post === 'mods' || member.mutedUntil > this.now())) return;
+    if (this.#bucket(user, 'typing', 1, 1500) > 0) return;
+    this.#broadcast(space, { t: 'typing', space: space.code, uid: user.uid, name: member.name }, conn);
+  }
+
+  // Who the text names with @Name. Matches the longest member name first, ignores case, and never
+  // counts the author naming themselves.
+  #mentionsIn(space, text, authorUid) {
+    if (!text.includes('@')) return [];
+    const names = [...space.members.values()].filter((m) => m.uid !== authorUid).sort((a, b) => b.name.length - a.name.length);
+    const lower = text.toLowerCase();
+    const found = [];
+    for (const m of names) {
+      const needle = `@${m.name.toLowerCase()}`;
+      for (let at = lower.indexOf(needle); at !== -1; at = lower.indexOf(needle, at + 1)) {
+        const next = lower[at + needle.length];
+        if (next === undefined || !/[\p{L}\p{N}_]/u.test(next)) {
+          found.push(m.uid);
+          break;
+        }
+      }
+    }
+    return found.slice(0, 20);
+  }
+
+  // Changes the text of one of your own messages. Muted people and read-only spaces can't edit
+  // either, or editing would be a way around those rules.
+  #editMsg(conn, user, d) {
+    const ctx = this.#ctx(conn, user, d, 'member');
+    if (!ctx) return;
+    const { space, member } = ctx;
     const id = cleanText(d.id, 64);
     const msg = space.byId.get(id);
-    if (!msg) return this.#err(conn, 'unknown_message', { space: space.code });
-    space.byId.delete(id);
+    if (!msg || msg.deleted) return this.#err(conn, 'unknown_message', { space: space.code });
+    if (msg.from.uid !== user.uid) return this.#err(conn, 'forbidden', { space: space.code });
+    const t = this.now();
+    if (RANK[member.role] < RANK.moderator) {
+      if (space.rules.post === 'mods') return this.#err(conn, 'read_only', { space: space.code, id });
+      if (member.mutedUntil > t) return this.#err(conn, 'muted', { space: space.code, id, retryAfterMs: member.mutedUntil - t });
+    }
+    const text = cleanText(d.text, space.rules.maxLen);
+    if (!text) return this.#err(conn, 'empty', { space: space.code, id });
+    if (text === msg.text) return;
+    const wait = this.#bucket(user, 'edit', this.rate.max, this.rate.perMs);
+    if (wait > 0) return this.#err(conn, 'rate_limited', { space: space.code, id, retryAfterMs: wait });
+
+    msg.text = text;
+    msg.edited = t;
+    msg.quick = space.rules.quick.includes(text);
+    const mentions = this.#mentionsIn(space, text, user.uid);
+    if (mentions.length) msg.mentions = mentions;
+    else delete msg.mentions;
+    space.touchedAt = t;
+    for (const m of space.history) if (m.replyTo?.id === id) m.replyTo.text = text.slice(0, this.limits.quoteLen);
+    this.#broadcast(space, { t: 'edited', space: space.code, id, text, edited: t, mentions: msg.mentions ?? [] });
+  }
+
+  // Deleting leaves an empty marker instead of a hole, so replies to it and the flow of the
+  // conversation still make sense. The text itself is erased, here and in every quote of it.
+  #deleteMsg(conn, user, d) {
+    const ctx = this.#ctx(conn, user, d, 'member');
+    if (!ctx) return;
+    const { space, member } = ctx;
+    const id = cleanText(d.id, 64);
+    const msg = space.byId.get(id);
+    if (!msg || msg.deleted) return this.#err(conn, 'unknown_message', { space: space.code });
+    const own = msg.from.uid === user.uid;
+    if (!own && RANK[member.role] < RANK.moderator) return this.#err(conn, 'forbidden', { space: space.code });
+
+    msg.deleted = own ? 'author' : 'mod';
+    msg.text = '';
+    msg.quick = false;
+    delete msg.edited;
+    delete msg.react;
+    delete msg.replyTo;
+    delete msg.fwd;
+    delete msg.mentions;
     space.seen.delete(id);
-    space.history = space.history.filter((m) => m.id !== id);
-    if (space.pinned === id) space.pinned = null;
-    this.#broadcast(space, { t: 'removed', space: space.code, id });
+    for (const m of space.history) if (m.replyTo?.id === id) m.replyTo.text = '';
+    space.pinned = space.pinned.filter((x) => x !== id);
+    this.#broadcast(space, { t: 'deleted', space: space.code, id, by: msg.deleted });
+  }
+
+  // One reaction each: a different emoji swaps yours, the same one takes it back.
+  #reactMsg(conn, user, d) {
+    const ctx = this.#ctx(conn, user, d, 'member');
+    if (!ctx) return;
+    const { space, member } = ctx;
+    const id = cleanText(d.id, 64);
+    const msg = space.byId.get(id);
+    if (!msg || msg.deleted) return this.#err(conn, 'unknown_message', { space: space.code });
+    if (!REACTIONS.includes(d.emoji)) return this.#err(conn, 'bad_reaction', { space: space.code });
+    const t = this.now();
+    if (RANK[member.role] < RANK.moderator && member.mutedUntil > t) return this.#err(conn, 'muted', { space: space.code, id, retryAfterMs: member.mutedUntil - t });
+    const wait = this.#bucket(user, 'react', 20, 5000);
+    if (wait > 0) return this.#err(conn, 'rate_limited', { space: space.code, id, retryAfterMs: wait });
+
+    const react = msg.react ?? {};
+    const had = Object.keys(react).find((e) => react[e].includes(user.uid));
+    if (had) {
+      react[had] = react[had].filter((u) => u !== user.uid);
+      if (!react[had].length) delete react[had];
+    }
+    if (had !== d.emoji) react[d.emoji] = [...(react[d.emoji] ?? []), user.uid];
+    if (Object.keys(react).length) msg.react = react;
+    else delete msg.react;
+    space.touchedAt = t;
+    this.#broadcast(space, { t: 'reacted', space: space.code, id, react: msg.react ?? {} });
   }
 
   // ---- helpers --------------------------------------------------------------
@@ -801,7 +969,7 @@ export class Hub {
         const seen = space.seen.get(m.id);
         return seen ? { ...m, seenBy: [...seen.values()].slice(0, 20) } : m;
       }),
-      pinned: space.pinned,
+      pinned: [...space.pinned],
     };
     if (RANK[member.role] >= RANK.moderator) {
       frame.pending = [...space.pending.values()].map(({ uid, name }) => ({ uid, name }));

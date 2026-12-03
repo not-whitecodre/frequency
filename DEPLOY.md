@@ -23,7 +23,7 @@ curl https://<your-address>/healthz
 node scripts/contract.mjs https://<your-address>
 ```
 
-The Android app connects to a default online address without asking. It's set in `public/js/config.js` (currently this project's own deployment, `https://chat.frequencychat.workers.dev`); change it there if you deploy your own, then rebuild the app. People can also type a different address from the app's Online screen.
+The Android app connects to its built-in online address and doesn't let people change it. The address is set in `public/js/config.js` (currently this project's own deployment, `https://chat.frequencychat.workers.dev`). If you deploy your own, change it there and rebuild the app. If you leave it empty, the app asks for an address instead.
 
 To try it on your computer first, run `npm run cf:dev` and open `http://127.0.0.1:8787`.
 
@@ -32,6 +32,8 @@ To try it on your computer first, run `npm run cf:dev` and open `http://127.0.0.
 - 100,000 requests a day and 13,000 GB-s of Durable Object time a day. Incoming chat messages count as one request per 20. Files from `public/` don't count against the Worker allowance. One always-connected object uses roughly 10,800 GB-s a day, so it fits, but a very busy server would not.
 - When a daily limit runs out, chat operations fail until it resets at 00:00 UTC. Nothing is lost.
 - If you outgrow it, Cloudflare's paid plan starts at a few dollars a month with no code changes.
+
+**Deploys restart the chat object.** Cloudflare keeps a Durable Object on its old code while anyone is connected, so `cf:deploy` stamps each deploy and the object restarts itself when it sees a newer stamp. People are disconnected for a moment and reconnect on their own; saved spaces are kept.
 
 **Settings** are in `cloudflare/wrangler.toml`: `MAX_PER_IP` (connections per address) and `MAX_SPACES`. People's real addresses come from Cloudflare's own header, so there is no `TRUST_PROXY` here.
 
@@ -80,7 +82,7 @@ fly volumes create frequency_data --size 1
 fly deploy
 ```
 
-Your address is `https://<app>.fly.dev`. Enter it in the app's Online screen.
+Your address is `https://<app>.fly.dev`. Put it in `public/js/config.js` and rebuild the app (or leave that empty to be asked).
 
 Two settings in that file matter. Don't change them:
 
