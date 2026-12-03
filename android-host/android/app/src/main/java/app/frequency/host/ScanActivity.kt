@@ -53,7 +53,7 @@ class ScanActivity : CaptureActivity() {
     val bar = LinearLayout(this).apply {
       orientation = LinearLayout.HORIZONTAL
       gravity = Gravity.CENTER_VERTICAL
-      setPadding(px(16), px(12), px(16), px(12))
+      setPadding(px(16), px(56), px(16), px(12))
       addView(pill("Close") { finish() })
       addView(title, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
     }
@@ -75,7 +75,7 @@ class ScanActivity : CaptureActivity() {
     // Keep the bar below the status bar and the hint above the navigation bar.
     ViewCompat.setOnApplyWindowInsetsListener(root) { _, insets ->
       val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
-      bar.setPadding(px(16), bars.top + px(12), px(16), px(12))
+      bar.setPadding(px(16), maxOf(bars.top, px(24)) + px(32), px(16), px(12))
       scanner.setPadding(0, 0, 0, bars.bottom)
       insets
     }
