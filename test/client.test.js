@@ -89,11 +89,11 @@ test('returning user boots straight to the home screen', async () => {
 
 // ---- Local / Online (Android app) ---------------------------------------------
 
-test('in a browser there is no switch and the page talks to its own server', async () => {
+test('in a browser the page talks to its own server', async () => {
   const { errors, sockets, text, window } = await boot({ name: 'Ada' });
   assert.deepEqual(errors.map(String), []);
   assert.equal(sockets[0].url, 'ws://192.168.0.5:3000/ws');
-  assert.equal(window.document.querySelector('.mode-row').hidden, true, 'the switch is hidden outside the app');
+  assert.equal(window.document.querySelector('.mode-row').hidden, false, 'a Wi-Fi host page shows its way back to Online');
   assert.match(text(), /nearby/);
 });
 
@@ -479,6 +479,44 @@ test('on a hosted site the browser gets a Wi-Fi guide, not a real switch; the ap
   await new Promise((r) => realSetTimeout(r, 450));
   assert.ok(hosted.window.document.querySelector('[aria-label="Join a Wi-Fi chat"]'), 'the guide opens');
   assert.equal(hosted.web[0].querySelector('[aria-checked="true"]').textContent, 'Online', 'and it stays on Online');
-  assert.equal((await visible(false, { public: false })).row.hidden, true, 'a Wi-Fi host page has no switch');
   assert.equal((await visible(true, {})).web.length, 1, 'the app keeps its real switch');
+});
+
+test('a Wi-Fi host page opened in a browser has a way back to Online', async () => {
+  const { window, errors } = await boot({ name: 'Ada', info: { public: false } });
+  assert.deepEqual(errors, []);
+  const row = window.document.querySelector('.mode-row');
+  assert.equal(row.hidden, false, 'the switch shows on a Wi-Fi host page');
+  const seg = [...row.querySelectorAll('.seg')].find((x) => !x.hidden);
+  assert.equal(seg.querySelector('[aria-checked="true"]').textContent, 'On this Wi-Fi', 'it shows where you are');
+  // With no internet, Online explains itself instead of going nowhere.
+  Object.defineProperty(window.navigator, 'onLine', { value: false, configurable: true });
+  [...seg.querySelectorAll('button')].find((b) => b.textContent === 'Online').click();
+  assert.match(window.document.body.textContent, /not connected to the internet/);
+  assert.equal(seg.querySelector('[aria-checked="true"]').textContent, 'On this Wi-Fi', 'and it stays put');
+});
+
+test('the Wi-Fi address is checked, and mistakes are explained', async () => {
+  const { parseHostAddress } = await import('../public/js/address.js');
+  assert.equal(parseHostAddress('192.168.0.12').url, 'http://192.168.0.12:3000/', 'port defaults to 3000');
+  assert.equal(parseHostAddress('  http://192.168.0.12:3001/  ').url, 'http://192.168.0.12:3001/', 'prefix, spaces and slash are fine');
+  assert.equal(parseHostAddress('frequency.local').url, 'http://frequency.local:3000/');
+  assert.match(parseHostAddress('10.219.85.189.3000').error, /colon.*10\.219\.85\.189:3000/, 'a dot where the colon belongs');
+  assert.match(parseHostAddress('300.1.1.1').error, /255/);
+  assert.match(parseHostAddress('10.0.0.5:99999').error, /port/);
+  assert.match(parseHostAddress('10.0.0.5:').error, /port/);
+  assert.match(parseHostAddress('10.0.0').error, /doesn’t look like an address/);
+  assert.match(parseHostAddress('').error, /QR code/);
+
+  const hosted = await boot({ name: 'Ada', info: { public: true, home: true } });
+  const shown = [...hosted.window.document.querySelectorAll('.mode-row .seg')].find((x) => !x.hidden);
+  [...shown.querySelectorAll('button')].find((b) => b.textContent === 'On this Wi-Fi').click();
+  await new Promise((r) => realSetTimeout(r, 450));
+  const doc = hosted.window.document;
+  doc.getElementById('wifi-host').value = '10.219.85.189.3000';
+  doc.querySelector('[aria-label="Join a Wi-Fi chat"] form').dispatchEvent(new hosted.window.Event('submit', { cancelable: true }));
+  assert.match(doc.getElementById('wifi-note').textContent, /Use a colon before the port/, 'the error shows right under the field');
+  assert.equal(doc.getElementById('wifi-host').getAttribute('aria-invalid'), 'true');
+  doc.getElementById('wifi-host').dispatchEvent(new hosted.window.Event('input'));
+  assert.equal(doc.getElementById('wifi-note').textContent, '', 'and goes away when you type');
 });

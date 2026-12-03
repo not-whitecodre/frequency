@@ -4,6 +4,7 @@ import {
 } from './dom.js';
 import { Net } from './net.js';
 import { DEFAULT_ONLINE_URL } from './config.js';
+import { parseHostAddress, ADDRESS_HELP } from './address.js';
 
 // ============================================================================
 // State
@@ -52,6 +53,7 @@ const S = {
   // no default (config.js empty) lets the person type one.
   onlineUrl: DEFAULT_ONLINE_URL || store.get('onlineUrl') || '',
   public: false, // true when this page is served by an internet (public-mode) server
+  infoKnown: false, // true once this server has told us what kind of page it is (/api/info)
   home: false, // true when this site has a home page at / to go back to (a hosted site, not the app or a Wi-Fi host)
   clientId: store.get(keyFor('clientId', initialMode)) || newId(),
   name: store.get('name') || '',
@@ -860,16 +862,43 @@ function wifiGuideSheet() {
       placeholder: '192.168.0.12:3000',
       enterkeyhint: 'go',
       autofocus: true,
+      'aria-describedby': 'wifi-note',
+    });
+    const note = h('p', { class: 'field-note', id: 'wifi-note', role: 'status' });
+    const open = h('button', { class: 'btn zap', type: 'submit' }, 'Open');
+    const showError = (text) => {
+      note.className = 'field-note bad';
+      note.textContent = text;
+      input.setAttribute('aria-invalid', 'true');
+    };
+    input.addEventListener('input', () => {
+      input.removeAttribute('aria-invalid');
+      note.className = 'field-note';
+      note.textContent = '';
     });
     return h('form', {
       class: 'sheet-body',
+      novalidate: true,
       onsubmit: (e) => {
         e.preventDefault();
-        const typed = input.value.trim().replace(/^https?:\/\//i, '').replace(/\/.*$/, '');
-        if (!/^[a-z0-9.-]+(:\d{1,5})?$/i.test(typed)) return toast('Type the address shown under the host’s QR code.', 'bad');
-        const host = typed.includes(':') ? typed : `${typed}:3000`;
-        close();
-        location.href = `http://${host}/`;
+        const found = parseHostAddress(input.value);
+        if (found.error) {
+          showError(found.error);
+          input.focus();
+          return;
+        }
+        // The browser can't check the host first (a secure page may not talk to a Wi-Fi address),
+        // so say what's happening and what to check if nothing loads.
+        input.value = `${found.host}:${found.port}`;
+        note.className = 'field-note';
+        note.textContent = `Opening ${found.url}. If nothing loads, check the address, and that you’re on the same Wi-Fi as the host.`;
+        open.disabled = true;
+        open.textContent = 'Opening…';
+        setTimeout(() => {
+          open.disabled = false;
+          open.textContent = 'Open';
+        }, 8000);
+        location.href = found.url;
       },
     },
     h('h3', { class: 'sheet-title' }, 'Join a Wi-Fi chat'),
@@ -877,10 +906,17 @@ function wifiGuideSheet() {
     h('p', { class: 'sheet-text' }, 'Easiest: scan the QR code the host shows, with your camera. Or type the address shown under it.'),
     h('label', { class: 'label-sm', for: 'wifi-host' }, 'Host address'),
     input,
+    note,
     h('div', { class: 'sheet-actions' },
       h('button', { class: 'btn ghost', type: 'button', onclick: close }, 'Cancel'),
-      h('button', { class: 'btn zap', type: 'submit' }, 'Open')));
+      open));
   });
+}
+
+// On a Wi-Fi host's own page in a browser, the way back to the online site. Needs internet, so say so when there isn't any.
+function goOnline() {
+  if (navigator.onLine === false) return toast('You’re not connected to the internet, so Online isn’t available right now.', 'bad');
+  location.href = `${DEFAULT_ONLINE_URL}/app/`;
 }
 
 function openOnlineSheet(onSaved) {
@@ -1339,9 +1375,13 @@ function homeView() {
   });
   const serverLine = h('button', { class: 'link server-link', type: 'button', onclick: () => openOnlineSheet() });
   // In a browser on the hosted site there's nothing to host, so "On this Wi-Fi" is a guide to joining one.
+  // On a Wi-Fi host's own page it's the other way round: you're on Wi-Fi, and "Online" leads back to the site.
   const webSeg = seg('Where to chat', [['local', 'On this Wi-Fi'], ['online', 'Online']], 'online', (v) => {
-    if (v === 'local') wifiGuideSheet();
-    webSeg.set('online');
+    const onHostPage = !S.home;
+    webSeg.set(onHostPage ? 'local' : 'online'); // it's a link, not a real switch: it never moves
+    if (onHostPage) {
+      if (v === 'online') goOnline();
+    } else if (v === 'local') wifiGuideSheet();
   });
   const modeRow = h('div', { class: 'mode-row', hidden: true }, modeSeg, webSeg, serverLine);
   let railKey = '';
@@ -1390,10 +1430,13 @@ function homeView() {
     backSlot.replaceChildren(...[homeLink()].filter(Boolean));
     heading.replaceChildren('What’s on', h('br'), online ? 'right now' : 'nearby');
     openLabel.textContent = online ? 'Open spaces' : 'Open nearby';
-    const web = S.home && !hostBridge();
+    // A browser either sits on the hosted site (guide to joining a Wi-Fi chat) or on a Wi-Fi host's page
+    // (a way back to the site). Wait until the server has said which, so the wrong one never flashes.
+    const web = !hostBridge() && S.infoKnown && (S.home || (!S.public && Boolean(DEFAULT_ONLINE_URL)));
     modeRow.hidden = !hostBridge() && !web;
     modeSeg.hidden = !hostBridge();
     webSeg.hidden = !web;
+    if (web) webSeg.set(S.home ? 'online' : 'local');
     modeSeg.set(S.mode);
     serverLine.hidden = !hostBridge() || S.mode !== 'online' || Boolean(DEFAULT_ONLINE_URL);
     serverLine.textContent = S.onlineUrl ? `${S.onlineUrl.replace(/^https?:\/\//, '')} · change` : 'Set the server address';
@@ -2425,9 +2468,10 @@ setupPullToRefresh();
 fetch('/api/info', { cache: 'no-store' })
   .then((r) => r.json())
   .then((info) => {
-    if (info?.public || info?.home) {
+    if (info && typeof info === 'object') {
       S.public = Boolean(info.public);
       S.home = Boolean(info.home);
+      S.infoKnown = true;
       schedule();
     }
   })
